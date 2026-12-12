@@ -15,17 +15,24 @@ trial. Two instruments recorded each trial on *separate clocks*:
                      distance from its rest position. Camera clock is
                      ``t_sec`` and is *offset* from the probe clock.
 
-This script produces three things per trial:
+This script produces four things per trial:
 
+    0. CALIBRATION   -- a per-trial, per-side pixel->cm scale recovered from the
+                        stencil geometry (see calibration.py), with a diagnostic
+                        figure showing how the scale varies across each side.
+                        All speckle displacements are reported in CENTIMETRES
+                        using this calibration.
     1. FORCE TRACE   -- force magnitude vs time with the 3 pulls highlighted.
-    2. SPECKLE DISP  -- every speckle's displacement-from-rest vs time, the
-                        3 pulls marked from the operator event frames.
-    3. SYNC          -- an attempt to put force and speckle on a common time
-                        axis using the pull *inflection points* that both
-                        signals share: a rise at the start of each pull and a
-                        steep drop at release. Those landmarks are detected
-                        from the signals themselves, matched pull-for-pull,
-                        and used to fit a linear camera->probe time map.
+    2. SPECKLE DISP  -- every speckle's displacement-from-rest (cm) vs time,
+                        with the grid mean AND median overlaid and the 3 pulls
+                        marked from the operator event frames.
+    3. SYNC          -- force and speckle on a common time axis using the pull
+                        *inflection points* that both signals share: a rise at
+                        the start of each pull and a steep drop at release.
+                        Those landmarks are detected from the signals,
+                        matched pull-for-pull, and used to fit a linear
+                        camera->probe time map. The speckle side shown is the
+                        pulled (primary) side, mean + median, in cm.
 
 Run:  python massage_analysis.py
 Figures are written to ./figures/ .
@@ -42,6 +49,8 @@ import pandas as pd
 import matplotlib
 matplotlib.use("Agg")                       # headless: write files, no display
 import matplotlib.pyplot as plt
+
+import calibration as cal                    # stencil-geometry px->cm calibration
 
 # --------------------------------------------------------------------------- #
 # Configuration                                                               #
@@ -74,9 +83,12 @@ class Trial:
     flock: pd.DataFrame = field(default=None, repr=False)
     speckle: pd.DataFrame = field(default=None, repr=False)
     events: pd.DataFrame = field(default=None, repr=False)
+    thumbs: pd.DataFrame = field(default=None, repr=False)
+    cal: dict = field(default=None, repr=False)      # {side: SideCal}
+    primary: str = field(default=None, repr=False)   # pulled side, "R"/"L"
 
     def load(self) -> "Trial":
-        """Load the cleaned force, cleaned flock, raw speckle and event files."""
+        """Load the probe + camera files, then calibrate and add disp_cm."""
         self.force = pd.read_csv(
             os.path.join(PROBE_DIR, f"{self.probe_stem}_force_cleaned.csv")
         )
@@ -88,6 +100,20 @@ class Trial:
         )
         self.events = pd.read_csv(
             os.path.join(SPECKLE_DIR, f"{self.speckle_stem}_events.csv")
+        )
+        self.thumbs = pd.read_csv(
+            os.path.join(SPECKLE_DIR, f"{self.speckle_stem}_thumbs.csv")
+        )
+
+        # --- calibrate each side from stencil geometry, convert px -> cm ---
+        self.cal = cal.calibrate_trial(self.speckle, self.thumbs)
+        tcx, _ = cal.thumb_midpoint(self.thumbs)
+        self.primary = cal.primary_side(self.cal, tcx)
+
+        # disp_cm = disp_px / (px per cm for that speckle's side)
+        scale = {s: c.px_per_cm for s, c in self.cal.items()}
+        self.speckle["disp_cm"] = (
+            self.speckle["disp_px"] / self.speckle["side"].map(scale)
         )
         return self
 
@@ -151,11 +177,19 @@ def _speckle_time_windows(trial: Trial) -> dict[int, tuple[float, float]]:
     return out
 
 
-def _mean_speckle_disp(trial: Trial) -> pd.DataFrame:
-    """Per-frame mean speckle displacement-from-rest (px) on the camera clock."""
+def _speckle_summary(trial: Trial, side: str | None = None) -> pd.DataFrame:
+    """Per-frame mean & median speckle displacement-from-rest (cm), camera clock.
+
+    If `side` is given ("R"/"L"), only that side's speckles are aggregated.
+    """
+    sp = trial.speckle
+    if side is not None:
+        sp = sp[sp["side"] == side]
     g = (
-        trial.speckle.groupby("frame")
-        .agg(t_sec=("t_sec", "first"), disp_px=("disp_px", "mean"))
+        sp.groupby("frame")
+        .agg(t_sec=("t_sec", "first"),
+             disp_cm_mean=("disp_cm", "mean"),
+             disp_cm_median=("disp_cm", "median"))
         .reset_index()
         .sort_values("t_sec")
     )
@@ -211,22 +245,28 @@ def plot_force_trace(trial: Trial) -> str:
 # --------------------------------------------------------------------------- #
 
 def plot_speckle_disp(trial: Trial) -> str:
-    """Every speckle's distance-from-rest (px) vs camera time; pulls marked."""
+    """Every speckle's distance-from-rest (cm) vs camera time; mean + median."""
     sp = trial.speckle
     windows = _speckle_time_windows(trial)
 
     fig, ax = plt.subplots(figsize=(11, 4.6))
 
-    # One thin line per speckle.
+    # One thin line per speckle (all sides), in cm.
     for sid, g in sp.groupby("square_id"):
         g = g.sort_values("t_sec")
-        ax.plot(g["t_sec"], g["disp_px"], color="#9fb6c4", lw=0.5, alpha=0.6,
+        ax.plot(g["t_sec"], g["disp_cm"], color="#9fb6c4", lw=0.5, alpha=0.6,
                 zorder=2)
 
-    # Mean across all speckles, bold.
-    mean = _mean_speckle_disp(trial)
-    ax.plot(mean["t_sec"], mean["disp_px"], color="#1f3b4d", lw=2.0,
-            label="mean of all speckles", zorder=4)
+    # Mean and median across all speckles, bold.
+    summ = _speckle_summary(trial)
+    ax.plot(summ["t_sec"], summ["disp_cm_mean"], color="#1f3b4d", lw=2.0,
+            label="mean of all speckles", zorder=5)
+    ax.plot(summ["t_sec"], summ["disp_cm_median"], color="#e07b39", lw=2.0,
+            ls="--", label="median of all speckles", zorder=4)
+
+    # Clip wild mistracked speckles (99th pct) so the grid response is readable.
+    cap = float(np.nanpercentile(sp["disp_cm"], 99)) * 1.08
+    ax.set_ylim(-0.05, cap)
 
     for i, pull in enumerate((1, 2, 3)):
         if pull not in windows:
@@ -234,13 +274,14 @@ def plot_speckle_disp(trial: Trial) -> str:
         t0, t1 = windows[pull]
         c = PULL_COLORS[i]
         ax.axvspan(t0, t1, color=c, alpha=0.16, zorder=1)
-        ax.text((t0 + t1) / 2, ax.get_ylim()[1], f"pull {pull}",
+        ax.text((t0 + t1) / 2, 0.98, f"pull {pull}",
+                transform=ax.get_xaxis_transform(),
                 ha="center", va="top", fontsize=9, color=c, fontweight="bold")
 
     ax.set_title(f"Speckle displacement from rest — {trial.label}",
                  fontsize=12, fontweight="bold")
     ax.set_xlabel("camera time  t_sec  (s)")
-    ax.set_ylabel("displacement from rest  disp_px  (px)")
+    ax.set_ylabel("displacement from rest  (cm)")
     ax.grid(alpha=0.25)
     ax.margins(x=0.01)
     ax.legend(loc="upper right", fontsize=9)
@@ -318,20 +359,24 @@ def sync_and_plot(trial: Trial) -> tuple[str, dict]:
     """Align the camera clock to the probe clock using pull inflections.
 
     For each pull we extract two matched landmarks (rise, drop) from the force
-    signal (probe clock) and from the mean speckle displacement (camera clock).
-    Across 3 pulls that is up to 6 (camera, probe) time pairs. We fit a linear
-    map  t_probe = a * t_cam + b  by least squares; applying it brings the
-    speckle trace onto the probe time axis for a direct overlay.
+    signal (probe clock) and from the **median** speckle displacement of the
+    pulled (primary) side (camera clock). The median is used for landmark
+    detection because it is robust to the few speckles that mistrack. Across
+    3 pulls that is up to 6 (camera, probe) time pairs; we fit a linear map
+    t_probe = a * t_cam + b by least squares and apply it to overlay force and
+    speckle on one time axis. Both the mean and median speckle traces (cm) are
+    drawn.
     """
     # --- probe-side signal + its inflections ---
     tf = trial.force["t_s"].to_numpy()
     yf = trial.force[FORCE_SIGNAL].to_numpy()
     fwin = _force_time_windows(trial)
 
-    # --- camera-side signal (mean disp) + its inflections ---
-    mean = _mean_speckle_disp(trial)
-    tc = mean["t_sec"].to_numpy()
-    yc = mean["disp_px"].to_numpy()
+    # --- camera-side signal: primary (pulled) side, mean + median in cm ---
+    summ = _speckle_summary(trial, side=trial.primary)
+    tc = summ["t_sec"].to_numpy()
+    yc_mean = summ["disp_cm_mean"].to_numpy()
+    yc_med = summ["disp_cm_median"].to_numpy()      # drives landmark detection
     cwin = _speckle_time_windows(trial)
 
     cam_pts, probe_pts, landmarks = [], [], {}
@@ -339,7 +384,7 @@ def sync_and_plot(trial: Trial) -> tuple[str, dict]:
         if pull not in fwin or pull not in cwin:
             continue
         fr_rise, fr_drop = _pull_inflections(tf, yf, *fwin[pull])
-        cr_rise, cr_drop = _pull_inflections(tc, yc, *cwin[pull])
+        cr_rise, cr_drop = _pull_inflections(tc, yc_med, *cwin[pull])
         cam_pts += [cr_rise, cr_drop]
         probe_pts += [fr_rise, fr_drop]
         landmarks[pull] = dict(force=(fr_rise, fr_drop), cam=(cr_rise, cr_drop))
@@ -364,9 +409,24 @@ def sync_and_plot(trial: Trial) -> tuple[str, dict]:
     ax1.grid(alpha=0.22)
 
     ax2 = ax1.twinx()
-    ax2.plot(tc_mapped, yc, color="#1f77b4", lw=1.6, alpha=0.85,
-             label="mean speckle disp (synced)")
-    ax2.set_ylabel("speckle disp from rest (px)", color="#1f77b4")
+    # Every individual primary-side speckle trace (thin), on the synced axis.
+    prim = trial.speckle[trial.speckle["side"] == trial.primary]
+    for sid, g in prim.groupby("square_id"):
+        g = g.sort_values("t_sec")
+        ax2.plot(fit(g["t_sec"].to_numpy()), g["disp_cm"].to_numpy(),
+                 color="#bcd4e6", lw=0.5, alpha=0.6, zorder=2)
+    ax2.plot([], [], color="#bcd4e6", lw=1.0,
+             label=f"individual speckles, side {trial.primary}")
+    ax2.plot(tc_mapped, yc_med, color="#1f77b4", lw=1.9, zorder=6,
+             label=f"median speckle disp, side {trial.primary} (synced)")
+    ax2.plot(tc_mapped, yc_mean, color="#2a4d69", lw=1.3, ls="--", zorder=6,
+             label=f"mean speckle disp, side {trial.primary} (synced)")
+    ax2.set_ylabel("speckle disp from rest (cm)", color="#1f77b4")
+    # Robust y-limit: a few speckles mistrack and spike late — clip to the
+    # 99th percentile so the real response (and spread) stays readable.
+    cap = max(float(np.nanpercentile(prim["disp_cm"], 99)),
+              1.2 * float(np.nanmax(yc_med)))
+    ax2.set_ylim(-0.03 * cap, cap)
 
     # Mark the matched landmarks so alignment quality is visible.
     for pull, lm in landmarks.items():
@@ -374,9 +434,9 @@ def sync_and_plot(trial: Trial) -> tuple[str, dict]:
         cr_rise, cr_drop = lm["cam"]
         ax1.axvline(fr_rise, color="#52a675", ls="--", lw=1.0, alpha=0.8)
         ax1.axvline(fr_drop, color="#d1495b", ls="--", lw=1.0, alpha=0.8)
-        ax2.plot([fit(cr_rise)], [np.interp(cr_rise, tc, yc)], "^",
+        ax2.plot([fit(cr_rise)], [np.interp(cr_rise, tc, yc_med)], "^",
                  color="#52a675", ms=8)
-        ax2.plot([fit(cr_drop)], [np.interp(cr_drop, tc, yc)], "v",
+        ax2.plot([fit(cr_drop)], [np.interp(cr_drop, tc, yc_med)], "v",
                  color="#d1495b", ms=8)
 
     # Proxy legend entries for the landmark markers.
@@ -388,7 +448,7 @@ def sync_and_plot(trial: Trial) -> tuple[str, dict]:
     ax1.legend(lines1 + lines2, lab1 + lab2, loc="upper right", fontsize=8.5)
 
     ax1.set_title(
-        f"Force / speckle sync — {trial.label}\n"
+        f"Force / speckle sync — {trial.label}  (speckle side {trial.primary})\n"
         f"t_probe = {a:.3f}·t_cam + {b:.2f}   "
         f"(camera offset ≈ {b:.1f}s, landmark RMS = {rms*1000:.0f} ms)",
         fontsize=11, fontweight="bold")
@@ -419,10 +479,20 @@ def main() -> None:
         print(f"  speckles   : {trial.speckle['square_id'].nunique()} tracked, "
               f"{trial.speckle['frame'].nunique()} frames")
 
+        # calibration summary (per side) + diagnostic figure
+        for side, c in trial.cal.items():
+            star = "  <- pulled" if side == trial.primary else ""
+            print(f"  calib side {side}: {c.px_per_cm:5.2f} px/cm "
+                  f"(±{c.px_per_cm_cv:.1f}% over {c.n_edges} pairs){star}")
+        p0 = cal.plot_calibration_diagnostic(
+            trial.label, trial.cal,
+            os.path.join(FIG_DIR, f"00_calib_{trial.slug}.png"))
+
         p1 = plot_force_trace(trial)
         p2 = plot_speckle_disp(trial)
         p3, rep = sync_and_plot(trial)
 
+        print(f"  calib fig  : {os.path.basename(p0)}")
         print(f"  force fig  : {os.path.basename(p1)}")
         print(f"  speckle fig: {os.path.basename(p2)}")
         print(f"  sync fig   : {os.path.basename(p3)}")
