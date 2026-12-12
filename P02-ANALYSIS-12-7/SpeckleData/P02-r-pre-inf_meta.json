@@ -1,0 +1,19 @@
+{
+  "name": "P02-r-pre-inf",
+  "video": "C:/Users/Zack Landsman/OneDrive - University of Virginia/Zack-Greg/ZackMassageAnalysis/Tracked Videos Device/P02 Device/P002_DEVICE_R-pre-inf-1/P002_DEVICE_R-pre-inf-1_tracked.mp4",
+  "csv": "C:/Users/Zack Landsman/OneDrive - University of Virginia/Zack-Greg/ZackMassageAnalysis/Tracked Videos Device/P02 Device/P002_DEVICE_R-pre-inf-1/P002_DEVICE_R-pre-inf-1_squares.csv",
+  "rest_frame": 561,
+  "px_per_cm": null,
+  "fps": 30.0,
+  "start_frame": 0,
+  "end_frame": 1049,
+  "n_events": 12,
+  "surface_path": null,
+  "surface_built": false,
+  "surface_f_px": null,
+  "surface_u_c": null,
+  "surface_v_c": null,
+  "surface_L_row_mm": null,
+  "surface_L_col_mm": null,
+  "surface_Z0_mm": null
+}
