@@ -126,11 +126,17 @@ def _baseline(trial) -> dict:
 # Aggregation: mean + CV + n, pooled / by row / by tier                        #
 # --------------------------------------------------------------------------- #
 
+# central-tendency statistic: "mean" (user default) or "median" (matches the
+# median-based reference table for an apples-to-apples check).
+STAT = "mean"
+
+
 def _agg(series: pd.Series) -> tuple[float, float, int]:
     v = series.to_numpy(dtype=float); v = v[np.isfinite(v)]
     if len(v) == 0:
         return np.nan, np.nan, 0
-    m = float(np.mean(v)); sd = float(np.std(v, ddof=1)) if len(v) > 1 else 0.0
+    m = float(np.median(v) if STAT == "median" else np.mean(v))
+    sd = float(np.std(v, ddof=1)) if len(v) > 1 else 0.0
     cv = 100 * sd / abs(m) if abs(m) > 1e-9 else np.nan
     return m, cv, len(v)
 
@@ -372,21 +378,42 @@ def plot_comparison(cmp, name="P02_vs_reference.png"):
     return p
 
 
+def _print_cmp(cmp, header):
+    print(f"\n===== {header} =====")
+    pd.set_option("display.width", 200, "display.max_rows", 200)
+    show = cmp[["family", "metric", "ref_R", "our_R", "cv_R",
+                "ref_L", "our_L", "cv_L", "ref_pct", "our_pct"]].copy()
+    for c in ["ref_R", "our_R", "cv_R", "ref_L", "our_L", "cv_L", "ref_pct", "our_pct"]:
+        show[c] = show[c].astype(float).round(2)
+    print(show.to_string(index=False))
+    d = cmp.dropna(subset=["ref_pct", "our_pct"])
+    agree = int((np.sign(d.ref_pct) == np.sign(d.our_pct)).sum())
+    print(f"bilateral direction agrees on {agree}/{len(d)} metrics (sign of R-L %diff)")
+    # how close the absolute values are to the (median) reference
+    dd = cmp.dropna(subset=["ref_R", "our_R"])
+    med_dR = float(np.median((dd.our_R / dd.ref_R).replace([np.inf, -np.inf], np.nan).dropna()))
+    dd2 = cmp.dropna(subset=["ref_L", "our_L"])
+    med_dL = float(np.median((dd2.our_L / dd2.ref_L).replace([np.inf, -np.inf], np.nan).dropna()))
+    print(f"displacement-family median ratio ours/ref:  R x{med_dR:.2f}  L x{med_dL:.2f}")
+
+
 if __name__ == "__main__":
     import warnings
     warnings.filterwarnings("ignore")
+
+    # MEAN (user's requested default) — writes the canonical long/wide CSVs
+    STAT = "mean"
     long, wide, cmp = build()
     print(f"long rows: {len(long)}   wide rows: {len(wide)}")
     if cmp is not None and len(cmp):
-        pd.set_option("display.width", 200, "display.max_rows", 200)
-        show = cmp[["family", "metric", "ref_R", "our_R", "cv_R",
-                    "ref_L", "our_L", "cv_L", "ref_pct", "our_pct"]].copy()
-        for c in ["ref_R", "our_R", "cv_R", "ref_L", "our_L", "cv_L", "ref_pct", "our_pct"]:
-            show[c] = show[c].astype(float).round(2)
-        print(show.to_string(index=False))
-        # bilateral-direction agreement (sign of %diff)
-        d = cmp.dropna(subset=["ref_pct", "our_pct"])
-        agree = int((np.sign(d.ref_pct) == np.sign(d.our_pct)).sum())
-        print(f"\nbilateral direction agrees on {agree}/{len(d)} metrics "
-              f"(sign of R-L %diff)")
+        _print_cmp(cmp, "MEAN vs reference")
         print("figure:", os.path.basename(plot_comparison(cmp)))
+
+    # MEDIAN — apples-to-apples with the median-based reference table
+    STAT = "median"
+    long_m, wide_m, cmp_m = build(write=False)
+    if cmp_m is not None and len(cmp_m):
+        os.makedirs(CAT_DIR, exist_ok=True)
+        long_m.to_csv(os.path.join(CAT_DIR, "P02_metrics_median_long.csv"), index=False)
+        cmp_m.to_csv(os.path.join(CAT_DIR, "P02_vs_reference_median.csv"), index=False)
+        _print_cmp(cmp_m, "MEDIAN vs reference (apples-to-apples)")
