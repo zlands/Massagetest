@@ -662,16 +662,783 @@ def fig_repeatability(name="P02_R_vs_retest_repeatability.png"):
     return _savefig(fig, name)
 
 
+# =========================================================================== #
+# Extra helpers for the remaining figures                                     #
+# =========================================================================== #
+
+def ydist_mm(trial: ma.Trial, cy_rest, side):
+    """|cy_rest - thumb_cy| in mm for a side."""
+    _, tcy = cal.thumb_midpoint(trial.thumbs)
+    ppc = trial.cal[side].px_per_cm
+    return np.abs(np.asarray(cy_rest) - tcy) / ppc * 10.0
+
+
+def dist_mm(trial: ma.Trial, cx_rest, cy_rest, side):
+    """Euclidean distance (mm) from the thumb midpoint."""
+    tcx, tcy = cal.thumb_midpoint(trial.thumbs)
+    ppc = trial.cal[side].px_per_cm
+    return np.hypot(np.asarray(cx_rest) - tcx, np.asarray(cy_rest) - tcy) / ppc * 10.0
+
+
+def thumb_chord_mm(trial: ma.Trial) -> float:
+    """Mean distance (mm) between the two thumbs at begin, on the primary side."""
+    b = trial.thumbs[trial.thumbs["stage"] == "begin"]
+    ppc = trial.cal[trial.primary].px_per_cm
+    ds = []
+    for pull, g in b.groupby("pull"):
+        if len(g) == 2:
+            p = g[["x", "y"]].to_numpy()
+            ds.append(np.hypot(*(p[0] - p[1])))
+    return float(np.mean(ds)) / ppc * 10.0
+
+
+def frame_at_force(trial: ma.Trial, level) -> dict:
+    """Camera frame nearest the (loading) crossing of `level` N (or 'max')."""
+    a, b = sync_map(trial)
+    tf = trial.force["t_s"].to_numpy(); F = trial.force[FORCE_SIGNAL].to_numpy()
+    cid = trial.force["contact_id"].to_numpy(); ft = _frame_time(trial)
+    out = {}
+    for pull in (1, 2, 3):
+        w = np.where(cid == pull)[0]
+        if not len(w):
+            continue
+        Fw = F[w]; kpk = int(np.argmax(Fw))
+        if level == "max":
+            t_probe = tf[w[kpk]]
+        else:
+            load = w[:kpk + 1]; hit = np.where(F[load] >= level)[0]
+            if not len(hit):
+                continue
+            t_probe = tf[load[hit[0]]]
+        t_cam = (t_probe - b) / a
+        out[pull] = int(ft.iloc[(ft["t_sec"] - t_cam).abs().argmin()]["frame"])
+    return out
+
+
+def tier1_stiffness(trial: ma.Trial, levels=(6, 8, 10, 12, 15)) -> pd.DataFrame:
+    """Per tier-1 speckle: slope of F (N) vs speckle |Δy| (cm) = stiffness N/cm."""
+    recs = {}
+    for lv in levels:
+        d = sample_at_force(trial, lv)
+        for r in d[(d.tier == 1) & d.primary].itertuples():
+            recs.setdefault((r.square_id, r.row), []).append((r.dy_cm, lv))
+    rows = []
+    for (sid, row), pts in recs.items():
+        pts = np.array(pts)
+        if len(pts) >= 3 and np.ptp(pts[:, 0]) > 1e-6:
+            k = np.polyfit(pts[:, 0], pts[:, 1], 1)[0]     # N per cm
+            rows.append(dict(square_id=sid, row=row, k_Ncm=k))
+    return pd.DataFrame(rows)
+
+
+def stiffness_by_row_tier(trial: ma.Trial, tier: int,
+                          levels=(6, 8, 10, 12, 15)) -> pd.DataFrame:
+    recs = {}
+    for lv in levels:
+        d = sample_at_force(trial, lv)
+        for r in d[(d.tier == tier) & d.primary].itertuples():
+            recs.setdefault((r.square_id, r.row), []).append((r.dy_cm, lv))
+    rows = []
+    for (sid, row), pts in recs.items():
+        pts = np.array(pts)
+        if len(pts) >= 3 and np.ptp(pts[:, 0]) > 1e-6:
+            rows.append(dict(square_id=sid, row=row,
+                             k_Ncm=np.polyfit(pts[:, 0], pts[:, 1], 1)[0]))
+    return pd.DataFrame(rows)
+
+
+def shear_modulus(trial: ma.Trial, level=12):
+    """Secant shear modulus G (kPa) from tau/gamma using the Y-component.
+
+    tau   = F / A,  A = thumb_chord_mm * 20 mm (contact patch).
+    gamma = du/dy  = |slope of |Δy|(mm) vs y-distance(mm)| over primary speckles
+            (surface shear-strain approximation).
+    """
+    side = trial.primary
+    chord = thumb_chord_mm(trial)
+    A_m2 = (chord * 1e-3) * (20.0 * 1e-3)              # m^2
+    tau = level / A_m2                                  # Pa
+    d = sample_at_force(trial, level); prim = d[(d.side == side) & d.primary]
+    y = ydist_mm(trial, None, side) if False else None
+    yy = np.abs(prim["dy_cm"].to_numpy()) * 10.0        # |Δy| in mm
+    # y-distance per speckle
+    rest = classify(trial).set_index("square_id")
+    yd = np.array([ydist_mm(trial, rest.loc[s, "cy_rest"], side)
+                   for s in prim["square_id"]])
+    slope = np.polyfit(yd, yy, 1)[0]                    # du/dy (mm/mm)
+    gamma = abs(slope)
+    G = tau / gamma if gamma > 0 else np.nan            # Pa
+    return dict(G_kPa=G / 1e3, tau_kPa=tau / 1e3, gamma=gamma,
+                chord_mm=chord, A_m2=A_m2)
+
+
+def reach_radius(trial: ma.Trial, level=15, thresh_cm=0.2) -> float:
+    """Farthest Euclidean distance (mm) of a primary speckle still responding
+    (|Δy| >= thresh_cm) at the given force. ASSUMED threshold (flagged)."""
+    d = sample_at_force(trial, level); prim = d[(d.side == trial.primary) & d.primary]
+    rest = classify(trial).set_index("square_id")
+    resp = prim[prim["dy_cm"] >= thresh_cm]
+    if not len(resp):
+        return np.nan
+    dists = [dist_mm(trial, rest.loc[s, "cx_rest"], rest.loc[s, "cy_rest"],
+                     trial.primary) for s in resp["square_id"]]
+    return float(np.max(dists))
+
+
+# =========================================================================== #
+# P2-C  By-row displacement at a force sweep                                   #
+# =========================================================================== #
+
+def fig_P2C_by_row_force(name="P02_by_row_force_levels.png"):
+    trials = [(_load("R"), "Right (retest)"), (_load("L"), "Left")]
+    levels = [12, 15, "max"]; cols = ["#74add1", "#4575b4", "#313695"]
+    fig, axes = plt.subplots(1, 2, figsize=(13, 5), sharey=True)
+    for ax, (t, title) in zip(axes, trials):
+        for lv, c in zip(levels, cols):
+            d = sample_at_force(t, lv); d = d[(d.side == t.primary) & d.primary]
+            g = d.groupby("row")["dy_cm"].mean()
+            ax.plot(g.index, g.values, "-o", color=c,
+                    label=f"{'max F' if lv=='max' else str(lv)+' N'}")
+        ax.set_title(f"{title} — side {t.primary}", fontweight="bold")
+        ax.set_xlabel("row (bottom-up)"); ax.grid(alpha=0.25); ax.legend()
+    axes[0].set_ylabel("mean |Δy| (cm)")
+    fig.suptitle("P2-C  By-row displacement at a force sweep — P02", fontsize=13,
+                 fontweight="bold")
+    fig.tight_layout(rect=(0, 0, 1, 0.95))
+    return _savefig(fig, name)
+
+
+# =========================================================================== #
+# P2-D  Transmission fit (exponential decay of disp with distance)            #
+# =========================================================================== #
+
+def fig_P2D_transmission(name="P02_transmission_fit.png"):
+    """Peak |Δy| vs y-distance from thumb with an exponential-decay fit.
+    disp = A*exp(-d/lambda); lambda = transmission length constant (mm)."""
+    fig, ax = plt.subplots(figsize=(8.5, 6))
+    for role in ("R", "L"):
+        t = _load(role); pk = peak_disp(t); pk = pk[(pk.side == t.primary) & pk.primary]
+        rest = classify(t).set_index("square_id")
+        yd = np.array([ydist_mm(t, rest.loc[s, "cy_rest"], t.primary)
+                       for s in pk["square_id"]])
+        u = pk["peak_dy_cm"].to_numpy() * 10.0        # mm
+        ok = u > 0.1
+        lam = -1.0 / np.polyfit(yd[ok], np.log(u[ok]), 1)[0]
+        A = np.exp(np.polyfit(yd[ok], np.log(u[ok]), 1)[1])
+        xs = np.linspace(0, yd.max(), 100)
+        c = SIDE_COLOR[t.primary]
+        ax.scatter(yd, u, s=35, color=c, alpha=0.6, edgecolors="#333",
+                   label=f"{role}  (λ = {lam:.0f} mm)")
+        ax.plot(xs, A * np.exp(-xs / lam), color=c, lw=2)
+    ax.set_xlabel("y-distance from thumb (mm)"); ax.set_ylabel("peak |Δy| (mm)")
+    ax.set_title("P2-D  Transmission fit (exp. decay) — P02", fontweight="bold")
+    ax.grid(alpha=0.25); ax.legend()
+    fig.tight_layout()
+    return _savefig(fig, name)
+
+
+# =========================================================================== #
+# P2-I  Within-row tier comparison across force levels                        #
+# =========================================================================== #
+
+def fig_P2I_within_row_tier(name="P02_within_row_tier.png"):
+    trials = [(_load("R"), "Right (retest)"), (_load("L"), "Left")]
+    levels = [12, 15, "max"]; cols = ["#74add1", "#4575b4", "#313695"]
+    fig, axes = plt.subplots(1, 2, figsize=(12, 5), sharey=True)
+    for ax, (t, title) in zip(axes, trials):
+        for lv, c in zip(levels, cols):
+            d = sample_at_force(t, lv); d = d[(d.side == t.primary) & d.primary]
+            g = d.groupby("tier")["dy_cm"].mean().reindex([1, 2, 3])
+            ax.plot([1, 2, 3], g.values, "-o", color=c,
+                    label=f"{'max F' if lv=='max' else str(lv)+' N'}")
+        ax.set_xticks([1, 2, 3]); ax.set_xticklabels(["T1", "T2", "T3"])
+        ax.set_title(f"{title} — side {t.primary}", fontweight="bold")
+        ax.set_xlabel("tier"); ax.grid(alpha=0.25); ax.legend()
+    axes[0].set_ylabel("mean |Δy| (cm)")
+    fig.suptitle("P2-I  Within-row tier comparison across force levels — P02",
+                 fontsize=13, fontweight="bold")
+    fig.tight_layout(rect=(0, 0, 1, 0.95))
+    return _savefig(fig, name)
+
+
+# =========================================================================== #
+# P2-J  Within-pull y-decay colored by tier                                   #
+# =========================================================================== #
+
+def fig_P2J_y_decay(name="P02_dy_decay_per_pull.png"):
+    trials = [(_load("R"), "Right (retest)"), (_load("L"), "Left")]
+    fig, axes = plt.subplots(1, 2, figsize=(13, 5), sharey=True)
+    slopes = {}
+    for ax, (t, title) in zip(axes, trials):
+        pk = peak_disp(t); pk = pk[(pk.side == t.primary) & pk.primary]
+        rest = classify(t).set_index("square_id")
+        yd = np.array([ydist_mm(t, rest.loc[s, "cy_rest"], t.primary)
+                       for s in pk["square_id"]])
+        u = pk["peak_dy_cm"].to_numpy()
+        for tier in (1, 2, 3):
+            mt = pk["tier"].to_numpy() == tier
+            ax.scatter(yd[mt], u[mt], s=40, color=TIER_STYLE[tier][0],
+                       edgecolors="#333", label=TIER_STYLE[tier][2])
+        sl = np.polyfit(yd, u, 1)[0]; slopes[t.primary] = sl
+        xs = np.linspace(0, yd.max(), 50)
+        ax.plot(xs, np.polyval(np.polyfit(yd, u, 1), xs), "k--", lw=1.5)
+        ax.set_title(f"{title} — side {t.primary}  (slope {sl*10:.3f} cm/cm)",
+                     fontweight="bold")
+        ax.set_xlabel("y-distance from thumb (mm)"); ax.grid(alpha=0.25); ax.legend(fontsize=8)
+    axes[0].set_ylabel("peak |Δy| (cm)")
+    ratio = slopes.get("R", np.nan) / slopes.get("L", np.nan)
+    fig.suptitle(f"P2-J  Within-pull y-decay by tier — P02   "
+                 f"(R/L slope ratio ≈ {ratio:.1f}×)", fontsize=13, fontweight="bold")
+    fig.tight_layout(rect=(0, 0, 1, 0.95))
+    return _savefig(fig, name)
+
+
+# =========================================================================== #
+# P2-K  Within-pull x-decay within each row                                    #
+# =========================================================================== #
+
+def fig_P2K_x_decay(name="P02_dx_decay_per_pull.png"):
+    trials = [(_load("R"), "Right (retest)"), (_load("L"), "Left")]
+    fig, axes = plt.subplots(1, 2, figsize=(13, 5), sharey=True)
+    for ax, (t, title) in zip(axes, trials):
+        tcx, _ = cal.thumb_midpoint(t.thumbs); ppc = t.cal[t.primary].px_per_cm
+        ev = t.events.pivot(index="pull", columns="type", values="frame")
+        rest = classify(t); rest = rest[(rest.side == t.primary) & rest.primary]
+        rows = sorted(rest["row"].unique())
+        cmap = plt.cm.viridis(np.linspace(0, 1, len(rows)))
+        for ri, row in enumerate(rows):
+            ids = rest[rest.row == row]["square_id"]
+            xs, dxs = [], []
+            for sid in ids:
+                g = t.speckle[t.speckle.square_id == sid]
+                xr = (g["cx_rest"].iloc[0] - tcx) / ppc * 10.0
+                dxmax = g["dx_px"].abs().max() / ppc * 10.0
+                xs.append(xr); dxs.append(dxmax)
+            order = np.argsort(xs)
+            ax.plot(np.array(xs)[order], np.array(dxs)[order], "-o",
+                    color=cmap[ri], label=f"row {row}", ms=4)
+        ax.axvline(0, color="#888", lw=0.8)
+        ax.set_title(f"{title} — side {t.primary}", fontweight="bold")
+        ax.set_xlabel("x-distance from thumb (mm)"); ax.grid(alpha=0.25)
+        ax.legend(fontsize=7, ncol=2)
+    axes[0].set_ylabel("peak |Δx| (mm)")
+    fig.suptitle("P2-K  Within-row x-decay — P02 (weak; gradient is in y)",
+                 fontsize=13, fontweight="bold")
+    fig.tight_layout(rect=(0, 0, 1, 0.95))
+    return _savefig(fig, name)
+
+
+# =========================================================================== #
+# P2-L  F-d plot with corrected probe pipeline                                 #
+# =========================================================================== #
+
+def fig_P2L_fd(name="P02-L_v2_fd_probe_vs_speckles.png"):
+    """Force vs displacement: probe tip (cm) and tier-1 median speckle |Δy| (cm)."""
+    trials = [(_load("R"), "Right (retest)"), (_load("L"), "Left")]
+    levels = [6, 8, 10, 12, 15, "max"]
+    fig, axes = plt.subplots(1, 2, figsize=(13, 5.5), sharey=True)
+    for ax, (t, title) in zip(axes, trials):
+        tip = probe_tip_disp(t)
+        for i, p in enumerate((1, 2, 3)):
+            m = t.force.contact_id == p
+            d = tip[tip.contact_id == p]
+            ax.plot(d["tip_disp_cm"], t.force.loc[m, FORCE_SIGNAL],
+                    color="#aaaaaa", lw=1, alpha=0.7,
+                    label="probe tip (per pull)" if p == 1 else None)
+        xs, ys = [], []
+        for lv in levels:
+            s = sample_at_force(t, lv); s = s[(s.tier == 1) & s.primary]
+            if len(s):
+                xs.append(s["dy_cm"].median())
+                ys.append(s["F"].median() if lv != "max"
+                          else t.force.loc[t.force.contact_id > 0, FORCE_SIGNAL].max())
+        ax.plot(xs, ys, "-o", color=SIDE_COLOR[t.primary], lw=2,
+                label="tier-1 speckle |Δy|")
+        ax.set_title(f"{title} — side {t.primary}", fontweight="bold")
+        ax.set_xlabel("displacement (cm)"); ax.grid(alpha=0.25); ax.legend(fontsize=8)
+    axes[0].set_ylabel(f"force {FORCE_SIGNAL} (N)")
+    fig.suptitle("P2-L  Force–displacement: probe vs speckles — P02",
+                 fontsize=13, fontweight="bold")
+    fig.tight_layout(rect=(0, 0, 1, 0.95))
+    return _savefig(fig, name)
+
+
+# =========================================================================== #
+# P2-P  Ratio vs y-distance scatter                                           #
+# =========================================================================== #
+
+def fig_P2P_ratio_vs_ydist(name="P02-P_ratio_vs_ydist.png"):
+    trials = [(_load("R"), "Right (retest)"), (_load("L"), "Left")]
+    levels = [12, 15, "max"]; cols = ["#74add1", "#4575b4", "#313695"]
+    fig, axes = plt.subplots(1, 2, figsize=(13, 5.5), sharey=True)
+    for ax, (t, title) in zip(axes, trials):
+        rest = classify(t).set_index("square_id")
+        for lv, c in zip(levels, cols):
+            d = sample_at_force(t, lv); d = d[(d.side == t.primary) & d.primary]
+            yd = np.array([ydist_mm(t, rest.loc[s, "cy_rest"], t.primary)
+                           for s in d["square_id"]])
+            ratio = (d["dy_cm"] / d["tip_cm"]).to_numpy()
+            order = np.argsort(yd)
+            ax.scatter(yd, ratio, s=25, color=c, alpha=0.6,
+                       label=f"{'max F' if lv=='max' else str(lv)+' N'}")
+        ax.set_title(f"{title} — side {t.primary}", fontweight="bold")
+        ax.set_xlabel("y-distance from thumb (mm)"); ax.grid(alpha=0.25); ax.legend()
+    axes[0].set_ylabel("speckle/probe ratio")
+    fig.suptitle("P2-P  Ratio vs y-distance — P02", fontsize=13, fontweight="bold")
+    fig.tight_layout(rect=(0, 0, 1, 0.95))
+    return _savefig(fig, name)
+
+
+# =========================================================================== #
+# P2-R  Reach radius at 15 N                                                   #
+# =========================================================================== #
+
+def fig_P2R_reach(name="P02-R_reach_radius.png", thresh_cm=0.2):
+    fig, ax = plt.subplots(figsize=(8.5, 6))
+    for role in ("R", "L"):
+        t = _load(role); d = sample_at_force(t, 15); d = d[(d.side == t.primary) & d.primary]
+        rest = classify(t).set_index("square_id")
+        dd = np.array([dist_mm(t, rest.loc[s, "cx_rest"], rest.loc[s, "cy_rest"],
+                               t.primary) for s in d["square_id"]])
+        u = d["dy_cm"].to_numpy(); c = SIDE_COLOR[t.primary]
+        order = np.argsort(dd)
+        ax.plot(dd[order], u[order], "-o", color=c, alpha=0.7, label=f"{role}")
+        rr = reach_radius(t, 15, thresh_cm)
+        ax.axvline(rr, color=c, ls="--", lw=1.5)
+        ax.text(rr, ax.get_ylim()[1] * 0.9, f" {role} reach {rr:.0f} mm",
+                color=c, fontsize=9)
+    ax.axhline(thresh_cm, color="#888", ls=":", lw=1, label=f"threshold {thresh_cm} cm")
+    ax.set_xlabel("distance from thumb (mm)"); ax.set_ylabel("|Δy| at 15 N (cm)")
+    ax.set_title("P2-R  Reach radius at 15 N — P02  (reach = farthest responding "
+                 "speckle)", fontweight="bold")
+    ax.grid(alpha=0.25); ax.legend()
+    fig.tight_layout()
+    return _savefig(fig, name)
+
+
+# =========================================================================== #
+# P2-T  Per-speckle F-d stiffness (tier 1)                                     #
+# =========================================================================== #
+
+def fig_P2T_stiffness(name="P02-T_speckle_stiffness.png"):
+    trials = [(_load("R"), "Right (retest)"), (_load("L"), "Left")]
+    levels = [6, 8, 10, 12, 15]
+    fig, axes = plt.subplots(2, 2, figsize=(13, 10))
+    for col, (t, title) in enumerate(trials):
+        axfd, axk = axes[0, col], axes[1, col]
+        pts_by = {}
+        for lv in levels:
+            d = sample_at_force(t, lv); d = d[(d.tier == 1) & d.primary]
+            for r in d.itertuples():
+                pts_by.setdefault(r.square_id, []).append((r.dy_cm, lv))
+        ks = []
+        for sid, pts in pts_by.items():
+            pts = np.array(pts)
+            if len(pts) < 3:
+                continue
+            axfd.plot(pts[:, 0], pts[:, 1], "o", ms=3, alpha=0.5,
+                      color=SIDE_COLOR[t.primary])
+            k, b0 = np.polyfit(pts[:, 0], pts[:, 1], 1)
+            xs = np.linspace(pts[:, 0].min(), pts[:, 0].max(), 10)
+            axfd.plot(xs, k * xs + b0, color=SIDE_COLOR[t.primary], lw=0.8, alpha=0.5)
+            ks.append(k)
+        axfd.set_title(f"{title} — tier-1 F–d", fontweight="bold")
+        axfd.set_xlabel("|Δy| (cm)"); axfd.set_ylabel("F (N)"); axfd.grid(alpha=0.2)
+        axk.hist(ks, bins=8, color=SIDE_COLOR[t.primary], alpha=0.7, edgecolor="#333")
+        axk.axvline(np.median(ks), color="k", ls="--",
+                    label=f"median {np.median(ks):.1f} N/cm")
+        axk.set_title(f"{title} — stiffness distribution", fontweight="bold")
+        axk.set_xlabel("stiffness (N/cm)"); axk.set_ylabel("count")
+        axk.legend(); axk.grid(alpha=0.2)
+    fig.suptitle("P2-T  Per-speckle F–d stiffness (tier 1) — P02", fontsize=13,
+                 fontweight="bold")
+    fig.tight_layout(rect=(0, 0, 1, 0.96))
+    return _savefig(fig, name)
+
+
+# =========================================================================== #
+# P2-T2  Stiffness R vs L per common row (tier 1 / tier 2)                     #
+# =========================================================================== #
+
+def _fig_T2(tier, name):
+    tR, tL = _load("R"), _load("L")
+    kR = stiffness_by_row_tier(tR, tier).groupby("row")["k_Ncm"].median()
+    kL = stiffness_by_row_tier(tL, tier).groupby("row")["k_Ncm"].median()
+    rows = sorted(set(kR.index) & set(kL.index))
+    fig, ax = plt.subplots(figsize=(9, 5.5))
+    x = np.arange(len(rows)); w = 0.38
+    ax.bar(x - w / 2, [kR.get(r, np.nan) for r in rows], w,
+           color=SIDE_COLOR["R"], label="R (retest)")
+    ax.bar(x + w / 2, [kL.get(r, np.nan) for r in rows], w,
+           color=SIDE_COLOR["L"], label="L")
+    ax.set_xticks(x); ax.set_xticklabels(rows)
+    ax.set_xlabel("common row"); ax.set_ylabel("stiffness (N/cm)")
+    ax.set_title(f"P2-T2  Stiffness R vs L per common row — tier {tier} — P02",
+                 fontweight="bold")
+    ax.grid(alpha=0.2, axis="y"); ax.legend()
+    fig.tight_layout()
+    return _savefig(fig, name)
+
+
+def fig_P2T2_tier1(name="P02-T2_stiffness_tier1.png"):
+    return _fig_T2(1, name)
+
+
+def fig_P2T2_tier2(name="P02-T2_stiffness_tier2.png"):
+    return _fig_T2(2, name)
+
+
+# =========================================================================== #
+# P2-U  Bilateral comparison summary  (R retest vs L)                          #
+# =========================================================================== #
+
+def bilateral_metrics() -> pd.DataFrame:
+    """R(retest) vs L metric table with pct = (R-L)/mean(|R|,|L|)*100."""
+    tR, tL = _load("R"), _load("L")
+
+    def peak_t1(t):
+        pk = peak_disp(t); return pk[(pk.side == t.primary) & (pk.tier == 1)]["peak_dy_cm"].mean()
+
+    def peak_all(t):
+        pk = peak_disp(t); return pk[(pk.side == t.primary) & pk.primary]["peak_dy_cm"].mean()
+
+    def ratio(t, lv):
+        d = sample_at_force(t, lv); d = d[(d.tier == 1) & d.primary]
+        return float(np.median(d["dy_cm"] / d["tip_cm"]))
+
+    def stiff(t):
+        return float(tier1_stiffness(t)["k_Ncm"].median())
+
+    rows = [
+        ("peak |Δy| tier1 (cm)", peak_t1(tR), peak_t1(tL)),
+        ("peak |Δy| primary (cm)", peak_all(tR), peak_all(tL)),
+        ("ratio @12N", ratio(tR, 12), ratio(tL, 12)),
+        ("ratio @15N", ratio(tR, 15), ratio(tL, 15)),
+        ("ratio @maxF", ratio(tR, "max"), ratio(tL, "max")),
+        ("tier1 stiffness (N/cm)", stiff(tR), stiff(tL)),
+        ("reach @15N (mm)", reach_radius(tR, 15), reach_radius(tL, 15)),
+        ("shear G @12N (kPa)", shear_modulus(tR, 12)["G_kPa"],
+         shear_modulus(tL, 12)["G_kPa"]),
+    ]
+    df = pd.DataFrame(rows, columns=["metric", "R", "L"])
+    df["pct_diff"] = (df["R"] - df["L"]) / ((df["R"].abs() + df["L"].abs()) / 2) * 100
+    return df
+
+
+def _bar_pct(df, title, name):
+    fig, ax = plt.subplots(figsize=(9, 0.6 * len(df) + 2))
+    y = np.arange(len(df))[::-1]
+    colors = ["#c0392b" if v > 0 else "#2471a3" for v in df["pct_diff"]]
+    ax.barh(y, df["pct_diff"], color=colors)
+    for yi, v in zip(y, df["pct_diff"]):
+        ax.text(v + (2 if v >= 0 else -2), yi, f"{v:+.0f}%", va="center",
+                ha="left" if v >= 0 else "right", fontsize=9, fontweight="bold")
+    ax.set_yticks(y); ax.set_yticklabels(df["metric"])
+    ax.axvline(0, color="#333", lw=1)
+    pad = max(df["pct_diff"].abs().max() * 1.3, 5)
+    ax.set_xlim(-pad, pad)
+    ax.set_xlabel("bilateral % diff   (R−L)/mean(|R|,|L|)×100     "
+                  "[red = R higher, blue = L higher]")
+    ax.set_title(title, fontweight="bold")
+    ax.grid(alpha=0.2, axis="x")
+    fig.tight_layout()
+    return _savefig(fig, name)
+
+
+def fig_P2U_summary(name="P02-U_bilateral_summary.png"):
+    return _bar_pct(bilateral_metrics(), "P2-U  Bilateral comparison (R retest vs L) — P02", name)
+
+
+def fig_P2U_A(name="P02-U-A_highlevel.png"):
+    df = bilateral_metrics()
+    key = ["peak |Δy| tier1 (cm)", "ratio @15N", "tier1 stiffness (N/cm)",
+           "reach @15N (mm)", "shear G @12N (kPa)"]
+    return _bar_pct(df[df.metric.isin(key)].reset_index(drop=True),
+                    "P2-U-A  Bilateral — high-level metrics — P02", name)
+
+
+def fig_P2U_B(name="P02-U-B_full.png"):
+    return _bar_pct(bilateral_metrics(), "P2-U-B  Bilateral — full metric set — P02", name)
+
+
+def fig_P2U_C(name="P02-U-C_heatmap.png"):
+    """Heatmap of pct diff for force-dependent metrics across force levels."""
+    tR, tL = _load("R"), _load("L")
+    levels = [12, 15, "max"]
+    met = ["|Δy| tier1", "|Δy| primary", "ratio"]
+    M = np.zeros((len(met), len(levels)))
+    for j, lv in enumerate(levels):
+        dR = sample_at_force(tR, lv); dL = sample_at_force(tL, lv)
+        for i, mname in enumerate(met):
+            if mname == "|Δy| tier1":
+                R = dR[(dR.tier == 1) & dR.primary]["dy_cm"].mean()
+                L = dL[(dL.tier == 1) & dL.primary]["dy_cm"].mean()
+            elif mname == "|Δy| primary":
+                R = dR[dR.primary]["dy_cm"].mean(); L = dL[dL.primary]["dy_cm"].mean()
+            else:
+                R = np.median(dR[(dR.tier == 1) & dR.primary].eval("dy_cm/tip_cm"))
+                L = np.median(dL[(dL.tier == 1) & dL.primary].eval("dy_cm/tip_cm"))
+            M[i, j] = (R - L) / ((abs(R) + abs(L)) / 2) * 100
+    fig, ax = plt.subplots(figsize=(7, 4.5))
+    im = ax.imshow(M, cmap="RdBu_r", vmin=-60, vmax=60, aspect="auto")
+    ax.set_xticks(range(len(levels)))
+    ax.set_xticklabels(["12 N", "15 N", "max F"])
+    ax.set_yticks(range(len(met))); ax.set_yticklabels(met)
+    for i in range(len(met)):
+        for j in range(len(levels)):
+            ax.text(j, i, f"{M[i,j]:+.0f}%", ha="center", va="center", fontsize=10)
+    fig.colorbar(im, label="% diff (R−L)/mean×100")
+    ax.set_title("P2-U-C  Bilateral % diff heatmap — P02", fontweight="bold")
+    fig.tight_layout()
+    return _savefig(fig, name)
+
+
+# =========================================================================== #
+# P2-V v2  Shear stress / strain / modulus (Y displacement)                    #
+# =========================================================================== #
+
+def fig_P2V_shear(name="P02-V_v2_shear_y_disp.png"):
+    fig, axes = plt.subplots(1, 3, figsize=(14, 4.8))
+    res = {role: shear_modulus(_load(role), 12) for role in ("R", "L")}
+    labels = ["R (retest)", "L"]; cols = [SIDE_COLOR["R"], SIDE_COLOR["L"]]
+    for ax, key, ylab, scale in [
+        (axes[0], "tau_kPa", "shear stress τ (kPa)", 1),
+        (axes[1], "gamma", "shear strain γ (–)", 1),
+        (axes[2], "G_kPa", "shear modulus G (kPa)", 1)]:
+        vals = [res["R"][key], res["L"][key]]
+        ax.bar(labels, vals, color=cols)
+        for i, v in enumerate(vals):
+            ax.text(i, v, f"{v:.3g}", ha="center", va="bottom", fontweight="bold")
+        ax.set_ylabel(ylab); ax.grid(alpha=0.2, axis="y")
+    axes[2].set_title(f"G: L / R ≈ {res['L']['G_kPa']/res['R']['G_kPa']:.1f}×",
+                      fontsize=10)
+    fig.suptitle("P2-V v2  Shear stress/strain/modulus (Y displacement) at 12 N — P02",
+                 fontsize=13, fontweight="bold")
+    fig.tight_layout(rect=(0, 0, 1, 0.94))
+    return _savefig(fig, name)
+
+
+# =========================================================================== #
+# P2-W  Reach radius calculation diagram                                       #
+# =========================================================================== #
+
+def fig_P2W_reach_calc(name="P02-W_reach_radius_calc.png"):
+    t = _load("R"); d = sample_at_force(t, 15); d = d[(d.side == t.primary) & d.primary]
+    rest = classify(t).set_index("square_id")
+    tcx, tcy = cal.thumb_midpoint(t.thumbs); ppc = t.cal[t.primary].px_per_cm
+    fig, ax = plt.subplots(figsize=(7.5, 7.5))
+    resp = d[d.dy_cm >= 0.2]
+    for s in d["square_id"]:
+        c = rest.loc[s]
+        xmm = (c.cx_rest - tcx) / ppc * 10; ymm = (c.cy_rest - tcy) / ppc * 10
+        val = d[d.square_id == s]["dy_cm"].iloc[0]
+        ax.scatter(xmm, ymm, s=40 + 300 * val, color="#c0392b" if val >= 0.2 else "#bbb",
+                   alpha=0.6, edgecolors="#333")
+    rr = reach_radius(t, 15, 0.2)
+    ax.add_patch(plt.Circle((0, 0), rr, fill=False, color="#c0392b", lw=2, ls="--"))
+    ax.plot(0, 0, "k*", ms=18)
+    ax.annotate(f"reach radius = {rr:.0f} mm", (0, 0), (rr * 0.4, rr * 0.6),
+                arrowprops=dict(arrowstyle="->"), fontsize=11, fontweight="bold")
+    ax.set_aspect("equal"); ax.invert_yaxis()
+    ax.set_xlabel("x from thumb (mm)"); ax.set_ylabel("y from thumb (mm)")
+    ax.set_title("P2-W  Reach-radius calculation (R, 15 N) — P02\n"
+                 "marker size ∝ |Δy|; reach = farthest speckle with |Δy| ≥ 0.2 cm",
+                 fontweight="bold")
+    ax.grid(alpha=0.25)
+    fig.tight_layout()
+    return _savefig(fig, name)
+
+
+# =========================================================================== #
+# P2-X v2  Per-pull speckle snapshots, all speckles + tiers                    #
+# =========================================================================== #
+
+def fig_P2X_snapshots(name="P02-X_v2_all_speckles.png"):
+    trials = [(_load("R"), "R"), (_load("L"), "L")]
+    fig, axes = plt.subplots(2, 3, figsize=(16, 10))
+    for rowi, (t, rlab) in enumerate(trials):
+        cls = classify(t).set_index("square_id")
+        tcx, tcy = cal.thumb_midpoint(t.thumbs)
+        f15 = frame_at_force(t, 15); fmx = frame_at_force(t, "max")
+        for col, pull in enumerate((1, 2, 3)):
+            ax = axes[rowi, col]
+            for half in TIER_EDGES_PX:
+                for s in (-1, 1):
+                    ax.axvline(tcx + s * half, color="#cdd7e0", lw=0.7, ls=":")
+            p15 = t.speckle[t.speckle.frame == f15.get(pull, -1)].set_index("square_id")
+            ppk = t.speckle[t.speckle.frame == fmx.get(pull, -1)].set_index("square_id")
+            for sid, c in cls.iterrows():
+                base = TIER_STYLE[int(c.tier)][1]
+                col_s = (SIDE_COLOR[t.primary] if (c.primary and c.side == t.primary)
+                         else "#9aa0a6")
+                ax.scatter(c.cx_rest, c.cy_rest, s=base, facecolors="none",
+                           edgecolors="#bbb", linewidths=0.8, zorder=2)
+                if sid in ppk.index:
+                    xp, yp = ppk.loc[sid, "cx"], ppk.loc[sid, "cy"]
+                    if sid in p15.index:
+                        ax.scatter(p15.loc[sid, "cx"], p15.loc[sid, "cy"], s=base,
+                                   color=col_s, alpha=0.4, zorder=3)
+                    ax.scatter(xp, yp, s=base, color=col_s, zorder=4,
+                               edgecolors="#333", linewidths=0.4)
+                    ax.annotate("", (xp, yp), (c.cx_rest, c.cy_rest),
+                                arrowprops=dict(arrowstyle="->", color=col_s,
+                                                lw=0.6, alpha=0.7), zorder=1)
+            ax.plot(tcx, tcy, "k*", ms=12, zorder=5)
+            ax.set_aspect("equal"); ax.invert_yaxis()
+            ax.set_title(f"{rlab}-pull  pull {pull}", fontweight="bold")
+            ax.set_xlabel("cx (px)"); ax.grid(alpha=0.15)
+    fig.suptitle("P2-X v2  Per-pull speckle snapshots (rest → F15 → peak), all "
+                 "speckles + tiers — P02", fontsize=13, fontweight="bold")
+    fig.tight_layout(rect=(0, 0, 1, 0.96))
+    return _savefig(fig, name)
+
+
+# =========================================================================== #
+# P2-Y  Baseline-force-relative (ΔF) measurement                              #
+# =========================================================================== #
+
+def _baseline_force(trial, pull):
+    seg = trial.force.loc[trial.force.contact_id == pull, FORCE_SIGNAL]
+    return float(seg.iloc[0]) if len(seg) else np.nan
+
+
+def fig_P2Y_baseline(name="P02-Y_baseline_relative.png",
+                     csv="P02_delta_force.csv"):
+    trials = [(_load("R"), "R"), (_load("L"), "L")]
+    # build tier-1 |Δy| vs dF table across a fine force sweep
+    recs = []
+    sweep = [6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, "max"]
+    for t, rlab in trials:
+        base = {p: _baseline_force(t, p) for p in (1, 2, 3)}
+        for lv in sweep:
+            d = sample_at_force(t, lv); d = d[(d.tier == 1) & d.primary]
+            for r in d.itertuples():
+                recs.append(dict(side=rlab, pull=r.pull, square_id=r.square_id,
+                                 F=r.F, F_baseline=base[r.pull],
+                                 dF=r.F - base[r.pull], dy_cm=r.dy_cm))
+    tab = pd.DataFrame(recs)
+    tab.to_csv(os.path.join(CAT_DIR if os.path.isdir(CAT_DIR) else ma.ROOT, csv),
+               index=False)
+    os.makedirs(CAT_DIR, exist_ok=True)
+    tab.to_csv(os.path.join(CAT_DIR, csv), index=False)
+
+    fig = plt.figure(figsize=(15, 9))
+    gs = fig.add_gridspec(3, 3, height_ratios=[1, 1, 1.1])
+    for rowi, (t, rlab) in enumerate(trials):
+        base = {p: _baseline_force(t, p) for p in (1, 2, 3)}
+        for col, pull in enumerate((1, 2, 3)):
+            ax = fig.add_subplot(gs[rowi, col])
+            sub = tab[(tab.side == rlab) & (tab.pull == pull)]
+            for sid, g in sub.groupby("square_id"):
+                g = g.sort_values("dF")
+                ax.plot(g["dF"], g["dy_cm"], "-", color=SIDE_COLOR[rlab],
+                        alpha=0.35, lw=0.8)
+            ax.axvline(5, color="#444", ls="--", lw=1)
+            ax.axvline(10, color="#444", ls=":", lw=1)
+            ax.set_title(f"{rlab}-pull  pull {pull}   "
+                         f"F_base={base[pull]:.1f} N", fontsize=9, fontweight="bold")
+            if col == 0:
+                ax.set_ylabel("tier1 |Δy| (cm)")
+            ax.set_xlabel("ΔF = F − F_baseline (N)"); ax.grid(alpha=0.2)
+    # bottom summary boxplot
+    axb = fig.add_subplot(gs[2, :])
+    specs = [("ΔF=+5", "dF", 5), ("ΔF=+10", "dF", 10), ("F=12", "F", 12),
+             ("F=15", "F", 15)]
+    data, labels, colors = [], [], []
+    for rlab in ("R", "L"):
+        for lab, coln, val in specs:
+            sub = tab[tab.side == rlab]
+            idx = (sub[coln] - val).abs().groupby([sub.square_id, sub.pull]).idxmin()
+            near = sub.loc[idx.values]
+            data.append(near["dy_cm"].to_numpy()); labels.append(f"{rlab}\n{lab}")
+            colors.append(SIDE_COLOR[rlab])
+    bp = axb.boxplot(data, patch_artist=True)
+    for patch, c in zip(bp["boxes"], colors):
+        patch.set_facecolor(c); patch.set_alpha(0.55)
+    axb.set_xticklabels(labels); axb.set_ylabel("tier1 |Δy| (cm)")
+    axb.set_title("ΔF-relative vs absolute-F (pooled tier-1)", fontweight="bold")
+    axb.grid(alpha=0.2, axis="y")
+    fig.suptitle("P2-Y  Baseline-force-relative (ΔF) measurement — P02",
+                 fontsize=13, fontweight="bold")
+    fig.tight_layout(rect=(0, 0, 1, 0.97))
+    return _savefig(fig, name)
+
+
+# =========================================================================== #
+# P2-Z  Shear stress/strain/modulus explainer                                 #
+# =========================================================================== #
+
+def fig_P2Z_explained(name="P02-Z_shear_explained.png"):
+    rR = shear_modulus(_load("R"), 12); rL = shear_modulus(_load("L"), 12)
+    fig, axes = plt.subplots(1, 3, figsize=(15, 5.5))
+    txt = [
+        ("Shear stress  τ = F / A",
+         f"F = Fxy_global (tangential, in-plane)\n"
+         f"A = thumb_chord × 20 mm (contact patch)\n\n"
+         f"P02 @12 N:\n  R: chord {rR['chord_mm']:.0f} mm → τ {rR['tau_kPa']:.1f} kPa\n"
+         f"  L: chord {rL['chord_mm']:.0f} mm → τ {rL['tau_kPa']:.1f} kPa"),
+        ("Shear strain  γ = du/dy",
+         f"surface approximation:\n"
+         f"slope of |Δy|(mm) vs y-distance(mm)\n\n"
+         f"P02 @12 N:\n  R: γ = {rR['gamma']:.4f}\n  L: γ = {rL['gamma']:.4f}\n\n"
+         f"(steeper decay ⇒ larger γ ⇒ softer)"),
+        ("Shear modulus  G = τ / γ",
+         f"secant modulus at the chosen force\n\n"
+         f"P02 @12 N:\n  R: G = {rR['G_kPa']:.0f} kPa\n  L: G = {rL['G_kPa']:.0f} kPa\n"
+         f"  L / R ≈ {rL['G_kPa']/rR['G_kPa']:.1f}× stiffer"),
+    ]
+    for ax, (title, body) in zip(axes, txt):
+        ax.axis("off")
+        ax.text(0.5, 0.95, title, ha="center", va="top", fontsize=13,
+                fontweight="bold", transform=ax.transAxes)
+        ax.text(0.05, 0.78, body, ha="left", va="top", fontsize=11,
+                family="monospace", transform=ax.transAxes)
+    caveats = ("Assumptions & caveats:\n"
+               "1. Contact area A is ASSUMED (chord × 20 mm) — ±25% in G.\n"
+               "2. γ is a SURFACE shear-strain approximation (du/dy).\n"
+               "3. Through-depth strain ignored; G is a 2-D surface estimate.\n"
+               "4. Y-component vs magnitude ~ identical for tier 1.\n"
+               "5. F is in-plane tangential (Fxy_global), not Fz.\n"
+               "6. G is the SECANT modulus at the chosen force — nonlinear tissue "
+               "means one G is misleading without stating F.")
+    fig.text(0.05, 0.02, caveats, ha="left", va="bottom", fontsize=9,
+             family="monospace")
+    fig.suptitle("P2-Z  How shear stress, strain & modulus are computed — P02",
+                 fontsize=13, fontweight="bold")
+    fig.tight_layout(rect=(0, 0.2, 1, 0.95))
+    return _savefig(fig, name)
+
+
 # --------------------------------------------------------------------------- #
 BUILDERS = [
     ("P2-A", fig_P2A_row_definition),
     ("P2-B", fig_P2B_peak_by_row_tiers),
+    ("P2-C", fig_P2C_by_row_force),
+    ("P2-D", fig_P2D_transmission),
     ("P2-E", fig_P2E_consistency),
     ("P2-G", fig_P2G_diagnostic),
     ("P2-H", fig_P2H_probe_3d),
+    ("P2-I", fig_P2I_within_row_tier),
+    ("P2-J", fig_P2J_y_decay),
+    ("P2-K", fig_P2K_x_decay),
+    ("P2-L", fig_P2L_fd),
     ("P2-M", fig_P2M_speckle_vs_probe),
     ("P2-N", fig_P2N_ratio_box),
+    ("P2-P", fig_P2P_ratio_vs_ydist),
+    ("P2-R", fig_P2R_reach),
     ("P2-S", fig_P2S_nonstim),
+    ("P2-T", fig_P2T_stiffness),
+    ("P2-T2a", fig_P2T2_tier1),
+    ("P2-T2b", fig_P2T2_tier2),
+    ("P2-U", fig_P2U_summary),
+    ("P2-U-A", fig_P2U_A),
+    ("P2-U-B", fig_P2U_B),
+    ("P2-U-C", fig_P2U_C),
+    ("P2-V2", fig_P2V_shear),
+    ("P2-W", fig_P2W_reach_calc),
+    ("P2-X2", fig_P2X_snapshots),
+    ("P2-Y", fig_P2Y_baseline),
+    ("P2-Z", fig_P2Z_explained),
     ("P2-O1", fig_P2O1_force_ts),
     ("P2-O2", fig_P2O2_tip_topdown),
     ("P2-O3", fig_P2O3_fd_box),
