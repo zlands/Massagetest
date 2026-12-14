@@ -286,6 +286,77 @@ def plot_boxgrid(name="P02_metric_boxgrid.png"):
     return p
 
 
+def _breakdown_frame(trial, col):
+    """Per (pull, speckle) values of `col` for primary side, with tier/row.
+    `col` may be a disp_table column or the derived 'ratio15'/'ratio_s10'."""
+    dt = _dt(trial)
+    prim = dt[(dt.primary) & (dt.side == trial.primary)].copy()
+    prim["ratio15"] = prim["d_at_15N"] / prim["dprobe_at_15N"]
+    prim["ratio_s10"] = prim["d_at_start+10N"] / prim["dprobe_at_start+10N"]
+    prim = prim.replace([np.inf, -np.inf], np.nan)
+    return prim[["pull", "square_id", "tier", "row", col]].rename(columns={col: "v"})
+
+
+def _grouped_boxes(ax, groups, gR, gL, labels, xlabel):
+    pos = np.arange(len(groups)); w = 0.36
+    def draw(data, off, color):
+        data = [d if len(d) else np.array([np.nan]) for d in data]
+        bp = ax.boxplot(data, positions=pos + off, widths=w, patch_artist=True,
+                        showfliers=False, manage_ticks=False)
+        for b in bp["boxes"]:
+            b.set_facecolor(color); b.set_alpha(0.45)
+        for m in bp["medians"]:
+            m.set_color("#111")
+        for i, d in enumerate(data):
+            d = d[np.isfinite(d)]
+            if len(d):
+                ax.scatter(np.random.normal(pos[i] + off, 0.04, len(d)), d, s=7,
+                           color=color, alpha=0.55, zorder=3, edgecolors="none")
+    draw(gR, -0.19, cat.SIDE_COLOR["R"]); draw(gL, +0.19, cat.SIDE_COLOR["L"])
+    ax.set_xticks(pos); ax.set_xticklabels(labels, fontsize=8)
+    ax.set_xlabel(xlabel); ax.grid(alpha=0.2, axis="y")
+
+
+def plot_breakdown(col, label, name):
+    R, L = cat._load("R"), cat._load("L")
+    fR, fL = _breakdown_frame(R, col), _breakdown_frame(L, col)
+    fig, axes = plt.subplots(1, 3, figsize=(19, 5.6))
+
+    # (a) by tier
+    tiers = [1, 2, 3]
+    gR = [fR[fR.tier == t]["v"].dropna().to_numpy() for t in tiers]
+    gL = [fL[fL.tier == t]["v"].dropna().to_numpy() for t in tiers]
+    _grouped_boxes(axes[0], tiers, gR, gL, [f"T{t}" for t in tiers], "tier")
+    axes[0].set_title("by tier", fontweight="bold"); axes[0].set_ylabel(label)
+
+    # (b) by row
+    rows = sorted(set(fR.row) | set(fL.row))
+    gR = [fR[fR.row == r]["v"].dropna().to_numpy() for r in rows]
+    gL = [fL[fL.row == r]["v"].dropna().to_numpy() for r in rows]
+    _grouped_boxes(axes[1], rows, gR, gL, [f"r{r}" for r in rows], "row")
+    axes[1].set_title("by row", fontweight="bold")
+
+    # (c) by tier+row (common cells, sorted)
+    cells = sorted(set(zip(fR.tier, fR.row)) | set(zip(fL.tier, fL.row)))
+    gR = [fR[(fR.tier == t) & (fR.row == r)]["v"].dropna().to_numpy() for t, r in cells]
+    gL = [fL[(fL.tier == t) & (fL.row == r)]["v"].dropna().to_numpy() for t, r in cells]
+    _grouped_boxes(axes[2], cells, gR, gL, [f"T{t}·r{r}" for t, r in cells], "tier · row")
+    axes[2].set_title("by tier + row (≈ single speckle/cell)", fontweight="bold")
+    for lab in axes[2].get_xticklabels():
+        lab.set_rotation(45); lab.set_ha("right")
+
+    h = [plt.Rectangle((0, 0), 1, 1, color=cat.SIDE_COLOR["R"]),
+         plt.Rectangle((0, 0), 1, 1, color=cat.SIDE_COLOR["L"])]
+    axes[0].legend(h, ["R (retest)", "L"], fontsize=9, loc="upper right")
+    fig.suptitle(f"P02  {label} — speckle distributions split by tier / row / tier+row "
+                 "(R-retest vs L)", fontsize=13, fontweight="bold")
+    fig.tight_layout(rect=(0, 0, 1, 0.95))
+    os.makedirs(CAT_DIR, exist_ok=True)
+    p = os.path.join(CAT_DIR, name)
+    fig.savefig(p, dpi=140, bbox_inches="tight"); plt.close(fig)
+    return p
+
+
 def _pct(a, b):
     if not (np.isfinite(a) and np.isfinite(b)) or (abs(a) + abs(b)) == 0:
         return np.nan
@@ -354,6 +425,11 @@ if __name__ == "__main__":
                    f"P02  Repeatability %-diff: R-pre vs R-retest — 30 metrics ({stat})",
                    f"P02_panel_repeatability_{stat}.png")
     print("boxgrid:", os.path.basename(plot_boxgrid()))
+    for col, lab, nm in [
+        ("d_at_15N", "d at 15N (cm)", "P02_breakdown_d15N.png"),
+        ("d_at_start+10N", "d at start+10N (cm)", "P02_breakdown_dstart10N.png"),
+        ("ratio15", "speckle/probe ratio @15N", "P02_breakdown_ratio15N.png")]:
+        print("breakdown:", os.path.basename(plot_breakdown(col, lab, nm)))
     # print the mean table for inspection
     pd.set_option("display.width", 170, "display.max_rows", 60)
     print(out["mean"][["category", "metric", "R", "L", "pct_bilat", "R_pre", "pct_repeat"]]
