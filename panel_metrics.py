@@ -40,14 +40,25 @@ ROLE_PROBE = {"R_pre": "p02-r-pre-i", "L": "p02-left-i-pre", "R": "p02-r-inf-ret
 
 CAT_COLOR = {
     "Displacement": "#2471a3",   # blue
+    "Displacement ΔF": "#5bc0de",  # light blue/teal (start-relative twin)
     "Probe": "#333333",          # black
     "Decay": "#d4a017",          # mustard
     "Ratio": "#e8820c",          # orange
+    "Ratio ΔF": "#f6b26b",       # light orange (start-relative twin)
     "Mechanical": "#7d3c98",     # purple
     "Cross-side": "#2e8b57",     # green
     "Speckle stiffness": "#4d4d4d",  # dark gray
     "Reach": "#9aa0a6",          # gray
 }
+
+_DT_CACHE = {}
+
+
+def _dt(trial):
+    k = id(trial)
+    if k not in _DT_CACHE:
+        _DT_CACHE[k] = rm.disp_table(trial)
+    return _DT_CACHE[k]
 
 # metric display order + category (names must match keys produced in trial_metrics)
 METRICS = [
@@ -60,6 +71,11 @@ METRICS = [
     ("near-row disp at 15N", "Displacement"),
     ("far-row disp at 15N", "Displacement"),
     ("near:far ratio at 15N", "Displacement"),
+    ("d at start+5N (primary)", "Displacement ΔF"),
+    ("d at start+10N (primary)", "Displacement ΔF"),
+    ("near-row disp at start+10N", "Displacement ΔF"),
+    ("far-row disp at start+10N", "Displacement ΔF"),
+    ("near:far ratio at start+10N", "Displacement ΔF"),
     ("peak Fxy_global", "Probe"),
     ("F_at_start (pull-start bias)", "Probe"),
     ("probe disp at peak F", "Probe"),
@@ -69,6 +85,8 @@ METRICS = [
     ("speckle/probe ratio T1 @12N", "Ratio"),
     ("speckle/probe ratio T1 @15N", "Ratio"),
     ("speckle/probe ratio T1 @maxF", "Ratio"),
+    ("speckle/probe ratio T1 @start+5N", "Ratio ΔF"),
+    ("speckle/probe ratio T1 @start+10N", "Ratio ΔF"),
     ("shear stress τ @12N", "Mechanical"),
     ("shear strain γ @12N", "Mechanical"),
     ("shear modulus G", "Mechanical"),
@@ -98,7 +116,7 @@ def _far_row(trial):
 
 
 def trial_metrics(trial, role, stat) -> dict:
-    dt = rm.disp_table(trial)
+    dt = _dt(trial)
     prim = dt[(dt.primary) & (dt.side == trial.primary)].copy()
     t1 = prim[prim.tier == 1]
     near, far = cat.near_row(trial), _far_row(trial)
@@ -136,6 +154,14 @@ def trial_metrics(trial, role, stat) -> dict:
     v["far-row disp at 15N"] = S(far_sub["d_at_15N"])
     v["near:far ratio at 15N"] = (v["near-row disp at 15N"] / v["far-row disp at 15N"]
                                   if v["far-row disp at 15N"] else np.nan)
+    # Displacement ΔF — start-relative twin (F_at_start + ΔN)
+    for dN in (5, 10):
+        v[f"d at start+{dN}N (primary)"] = S(prim[f"d_at_start+{dN}N"])
+    v["near-row disp at start+10N"] = S(near_sub["d_at_start+10N"])
+    v["far-row disp at start+10N"] = S(far_sub["d_at_start+10N"])
+    v["near:far ratio at start+10N"] = (v["near-row disp at start+10N"] /
+                                        v["far-row disp at start+10N"]
+                                        if v["far-row disp at start+10N"] else np.nan)
     # Probe (ground truth, 3 pulls)
     v["peak Fxy_global"] = S(deliv["F_max_N"])
     v["F_at_start (pull-start bias)"] = S(pd.Series(list(rm._baseline(trial).values())))
@@ -150,6 +176,9 @@ def trial_metrics(trial, role, stat) -> dict:
     v["speckle/probe ratio T1 @12N"] = S(t1["d_at_12N"] / t1["dprobe_at_12N"])
     v["speckle/probe ratio T1 @15N"] = S(t1["d_at_15N"] / t1["dprobe_at_15N"])
     v["speckle/probe ratio T1 @maxF"] = S(t1["d_at_maxF"] / t1["dprobe_at_maxF"])
+    for dN in (5, 10):
+        v[f"speckle/probe ratio T1 @start+{dN}N"] = S(
+            t1[f"d_at_start+{dN}N"] / t1[f"dprobe_at_start+{dN}N"])
     # Mechanical (shear triple; single value)
     v["shear stress τ @12N"] = sh["tau_kPa"]
     v["shear strain γ @12N"] = sh["gamma"]
@@ -171,6 +200,90 @@ def trial_metrics(trial, role, stat) -> dict:
     resp_rel = prim[prim["d_at_15N"] >= thr]
     v["reach rel20 @15N"] = float(max((edist[s] for s in resp_rel.square_id), default=np.nan))
     return v
+
+
+def raw_distributions(trial, role) -> dict:
+    """Per-observation arrays per metric (for boxplots). Only distributional
+    metrics (per-speckle or per-pull); scalar fits/extremes are excluded."""
+    dt = _dt(trial)
+    prim = dt[(dt.primary) & (dt.side == trial.primary)].copy()
+    t1 = prim[prim.tier == 1]
+    near, far = cat.near_row(trial), _far_row(trial)
+    near_sub, far_sub = prim[prim.row == near], prim[prim.row == far]
+    pk = cat.peak_disp(trial); pkp = pk[(pk.side == trial.primary) & pk.primary]
+    deliv = pd.read_csv(os.path.join(PROBE, f"{ROLE_PROBE[role]}_delivery_metrics.csv"))
+    ns = dt[dt.tier == 4]
+
+    def arr(s):
+        return pd.Series(s, dtype=float).replace([np.inf, -np.inf], np.nan).dropna().to_numpy()
+
+    def ksec(sub, F1, F2):
+        d = sub[f"d_at_{F2}N"] - sub[f"d_at_{F1}N"]
+        return arr((F2 - F1) / d.where(d > 1e-4))
+
+    d = {}
+    for N in (5, 10, 12, 15, 17):
+        d[f"d at {N}N (primary)"] = arr(prim[f"d_at_{N}N"])
+    d["peak displacement (primary)"] = arr(pkp["peak_disp_cm"])
+    d["near-row disp at 15N"] = arr(near_sub["d_at_15N"])
+    d["far-row disp at 15N"] = arr(far_sub["d_at_15N"])
+    for dN in (5, 10):
+        d[f"d at start+{dN}N (primary)"] = arr(prim[f"d_at_start+{dN}N"])
+    d["near-row disp at start+10N"] = arr(near_sub["d_at_start+10N"])
+    d["far-row disp at start+10N"] = arr(far_sub["d_at_start+10N"])
+    d["speckle/probe ratio T1 @12N"] = arr(t1["d_at_12N"] / t1["dprobe_at_12N"])
+    d["speckle/probe ratio T1 @15N"] = arr(t1["d_at_15N"] / t1["dprobe_at_15N"])
+    d["speckle/probe ratio T1 @maxF"] = arr(t1["d_at_maxF"] / t1["dprobe_at_maxF"])
+    for dN in (5, 10):
+        d[f"speckle/probe ratio T1 @start+{dN}N"] = arr(
+            t1[f"d_at_start+{dN}N"] / t1[f"dprobe_at_start+{dN}N"])
+    d["non-stim disp @12N (overall)"] = arr(ns["d_at_12N"])
+    d["non-stim disp @15N (overall)"] = arr(ns["d_at_15N"])
+    d["k @ [12,15]N near-row"] = ksec(near_sub, 12, 15)
+    d["k @ [12,15]N far-row"] = ksec(far_sub, 12, 15)
+    d["k @ [10,17]N near-row"] = ksec(near_sub, 10, 17)
+    d["k @ [10,17]N far-row"] = ksec(far_sub, 10, 17)
+    d["peak Fxy_global"] = arr(deliv["F_max_N"])
+    d["F_at_start (pull-start bias)"] = arr(pd.Series(list(rm._baseline(trial).values())))
+    d["probe disp at peak F"] = arr(deliv["d_at_Fmax_cm"])
+    d["probe disp max"] = arr(deliv["d_peak_3D_cm"])
+    return d
+
+
+def plot_boxgrid(name="P02_metric_boxgrid.png"):
+    """One boxplot axis per metric (own y-range): R-pre, R-retest, L."""
+    roles = [("R_pre", "R-pre", "#8d6e63"), ("R", "R-ret", cat.SIDE_COLOR["R"]),
+             ("L", "L", cat.SIDE_COLOR["L"])]
+    dists = {r: raw_distributions(cat._load(r), r) for r, _, _ in roles}
+    metrics = [m for m, _ in METRICS if m in dists["R"]]      # distributional only
+    ncol = 5; nrow = int(np.ceil(len(metrics) / ncol))
+    fig, axes = plt.subplots(nrow, ncol, figsize=(4 * ncol, 2.8 * nrow))
+    axes = np.atleast_1d(axes).ravel()
+    for ax, m in zip(axes, metrics):
+        data = [dists[r][m] for r, _, _ in roles]
+        bp = ax.boxplot(data, widths=0.6, patch_artist=True, showfliers=False)
+        for patch, (_, _, c) in zip(bp["boxes"], roles):
+            patch.set_facecolor(c); patch.set_alpha(0.45)
+        for med in bp["medians"]:
+            med.set_color("#111")
+        for i, (r, _, c) in enumerate(roles, start=1):
+            y = dists[r][m]
+            if len(y):
+                ax.scatter(np.random.normal(i, 0.05, len(y)), y, s=6, color=c,
+                           alpha=0.5, zorder=3, edgecolors="none")
+        ax.set_xticks([1, 2, 3]); ax.set_xticklabels([lab for _, lab, _ in roles], fontsize=7)
+        ax.set_title(m, fontsize=8, fontweight="bold")
+        ax.tick_params(axis="y", labelsize=7); ax.grid(alpha=0.2, axis="y")
+    for ax in axes[len(metrics):]:
+        ax.axis("off")
+    fig.suptitle("P02  Per-metric distribution boxplots — R-pre · R-retest · L "
+                 "(each axis own range; points = raw speckles/pulls)",
+                 fontsize=14, fontweight="bold")
+    fig.tight_layout(rect=(0, 0, 1, 0.985))
+    os.makedirs(CAT_DIR, exist_ok=True)
+    p = os.path.join(CAT_DIR, name)
+    fig.savefig(p, dpi=130, bbox_inches="tight"); plt.close(fig)
+    return p
 
 
 def _pct(a, b):
@@ -240,7 +353,8 @@ if __name__ == "__main__":
         plot_panel(df, "pct_repeat", "R-pre", "R-retest",
                    f"P02  Repeatability %-diff: R-pre vs R-retest — 30 metrics ({stat})",
                    f"P02_panel_repeatability_{stat}.png")
+    print("boxgrid:", os.path.basename(plot_boxgrid()))
     # print the mean table for inspection
-    pd.set_option("display.width", 170, "display.max_rows", 40)
+    pd.set_option("display.width", 170, "display.max_rows", 60)
     print(out["mean"][["category", "metric", "R", "L", "pct_bilat", "R_pre", "pct_repeat"]]
           .round(3).to_string(index=False))

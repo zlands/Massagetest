@@ -44,7 +44,7 @@ import catalog as cat
 SIG = ma.FORCE_SIGNAL
 CAT_DIR = cat.CAT_DIR
 ABS_LEVELS = [5, 10, 12, 15, 17]
-START_DELTAS = [5, 10, 15]
+START_DELTAS = [5, 10, 15]      # +15 reached only on higher-force pulls (often NaN)
 STAT = "mean"                       # "mean" (default) or "median"
 
 
