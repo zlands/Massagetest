@@ -128,6 +128,60 @@ TRIALS = [
 
 PULL_COLORS = ["#2a7fb8", "#d1495b", "#52a675"]   # one per pull, colourblind-safe
 
+# Role of each entry in TRIALS (aligned by index).
+ROLE_OF = ["R_pre", "L", "R"]
+
+
+def _trial_files(t: "Trial") -> dict:
+    """Required input files for one trial (speckle + cleaned probe)."""
+    return {
+        "speckle_raw": os.path.join(SPECKLE_DIR, f"{t.speckle_stem}_raw.csv"),
+        "events":      os.path.join(SPECKLE_DIR, f"{t.speckle_stem}_events.csv"),
+        "thumbs":      os.path.join(SPECKLE_DIR, f"{t.speckle_stem}_thumbs.csv"),
+        "force":       os.path.join(PROBE_DIR, f"{t.probe_stem}_force_cleaned.csv"),
+        "flock":       os.path.join(PROBE_DIR, f"{t.probe_stem}_flock_cleaned.csv"),
+    }
+
+
+def check_files(verbose: bool = True) -> dict:
+    """Report, per role, whether all required input files are present."""
+    report = {}
+    for role, t in zip(ROLE_OF, TRIALS):
+        files = _trial_files(t)
+        status = {k: os.path.exists(v) for k, v in files.items()}
+        report[role] = dict(label=t.label, present=all(status.values()),
+                            status=status, files=files)
+    if verbose:
+        print(f"Input-file check  —  {ROOT}")
+        for role in ROLE_OF:
+            r = report[role]
+            print(f"  [{'OK ' if r['present'] else 'MISSING':>7}] {role:6s} {r['label']}")
+            for k, ok in r["status"].items():
+                if not ok:
+                    print(f"            └─ missing {k}: {os.path.basename(r['files'][k])}")
+    return report
+
+
+def resolve_mode(report: dict | None = None):
+    """Pick analysis mode from available files.
+
+    'full'   : R_pre, L, R(retest) all present -> bilateral + repeatability.
+    'basic'  : R_pre + L present, no retest     -> bilateral only (R = R_pre).
+    'incomplete' otherwise.
+    Returns (mode, set_of_present_roles).
+    """
+    report = report or check_files(verbose=False)
+    have = {r for r in ROLE_OF if report[r]["present"]}
+    if {"R_pre", "L", "R"} <= have:
+        return "full", have
+    if {"R_pre", "L"} <= have:
+        return "basic", have
+    return "incomplete", have
+
+
+def retest_present() -> bool:
+    return check_files(verbose=False)["R"]["present"]
+
 
 # --------------------------------------------------------------------------- #
 # Small helpers                                                               #

@@ -82,7 +82,12 @@ def classify(trial: ma.Trial) -> pd.DataFrame:
 
 
 def _load(role_or_index) -> ma.Trial:
-    idx = ROLE_INDEX[role_or_index] if isinstance(role_or_index, str) else role_or_index
+    role = role_or_index if isinstance(role_or_index, str) else None
+    # When the right-side retest wasn't collected, "R" falls back to the
+    # right-side pre trial so bilateral (R vs L) analysis still runs.
+    if role == "R" and not ma.retest_present():
+        role = "R_pre"
+    idx = ROLE_INDEX[role] if role is not None else role_or_index
     t = ma.TRIALS[idx]
     if t.speckle is None:
         t.load()
