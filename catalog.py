@@ -1445,14 +1445,16 @@ def fig_sel_tiers_rows(name="P02_FN1_tiers_rows_per_trial.png"):
                 ax.axvline(tcx + s * half, color="#9bb4c9", lw=0.8, ls=":", zorder=1)
         ax.axvline(tcx, color="#6b7b8c", lw=1.0, zorder=1)
         cy = prim.cy_rest; bmax = int(cy.max() // 50)
-        xlo = prim.cx_rest.min() - 60; xhi = prim.cx_rest.max() + 60
+        # widen x so the non-stimulus cluster is visible (not clipped to primary)
+        xlo = rest.cx_rest.min() - 60; xhi = rest.cx_rest.max() + 60
+        xlab = prim.cx_rest.min() - 55
         for b in range(int(cy.min() // 50), bmax + 1):
             y0 = b * 50; ax.axhline(y0, color="#cfd6dd", lw=0.7, zorder=1)
-            ax.text(xlo, y0 + 25, f"row {b + 9 - bmax}", va="center", ha="left",
+            ax.text(xlab, y0 + 25, f"row {b + 9 - bmax}", va="center", ha="left",
                     fontsize=8, color="#55606b", zorder=5)
-        ax.scatter(other.cx_rest, other.cy_rest, s=22, facecolors="none",
-                   edgecolors="#c3c9cf", linewidths=0.8, zorder=2,
-                   label="other-side / non-stim")
+        ax.scatter(other.cx_rest, other.cy_rest, s=40, color="#8a9097",
+                   edgecolors="#333", linewidths=0.4, alpha=0.9, zorder=2,
+                   label="non-stimulus side")
         for tier in (1, 2, 3, 4):
             sub = prim[prim.tier == tier]
             if len(sub):
@@ -1598,27 +1600,60 @@ def fig_probe_overview(name="P02_FN3_probe_overview.png"):
     return _savefig(fig, name)
 
 
-def _exp_fit(d_mm, u_mm):
-    """A, lambda for u = A*exp(-d/lambda); None if too few responding points."""
+def _loglin_fit(d_mm, u_mm):
+    """Transmission fit = ordinary least-squares linear regression of ln(disp)
+    on distance:  ln u = ln A - d/lambda.  So the *decay constant* lambda is
+    just -1/slope of that straight line, and A is exp(intercept).
+
+    Returns dict(A, lam, slope, intercept, r2, n) or None if too few points.
+    lambda (mm) = distance over which displacement falls to 1/e (~37%).
+    """
     ok = u_mm > 0.1
     if ok.sum() < 3:
         return None
-    b = np.polyfit(d_mm[ok], np.log(u_mm[ok]), 1)
-    lam = -1.0 / b[0] if b[0] < 0 else np.nan
-    return float(np.exp(b[1])), float(lam)
+    x = np.asarray(d_mm)[ok]; y = np.log(np.asarray(u_mm)[ok])
+    slope, intercept = np.polyfit(x, y, 1)
+    yhat = slope * x + intercept
+    ss_res = float(np.sum((y - yhat) ** 2))
+    ss_tot = float(np.sum((y - y.mean()) ** 2))
+    r2 = 1.0 - ss_res / ss_tot if ss_tot > 0 else np.nan
+    lam = -1.0 / slope if slope < 0 else np.nan
+    return dict(A=float(np.exp(intercept)), lam=float(lam), slope=float(slope),
+                intercept=float(intercept), r2=float(r2), n=int(ok.sum()))
 
 
-def fig_transmission_by_force(name="P02_FN4_transmission_by_force.png"):
-    """FN-4 (P2-D form) — speckle-matched transmission fit at each force level."""
+def _trans_points(t, lv, tiers):
+    """(y-distance mm, |Δy| mm) for primary speckles in `tiers` at force `lv`."""
+    rest = classify(t).set_index("square_id")
+    d = sample_at_force(t, lv)
+    d = d[(d.side == t.primary) & d.primary & d.tier.isin(tiers)]
+    if not len(d):
+        return np.array([]), np.array([])
+    yd = np.array([ydist_mm(t, rest.loc[s, "cy_rest"], t.primary)
+                   for s in d.square_id]).ravel()
+    return yd, d["dy_cm"].to_numpy() * 10.0
+
+
+def fig_transmission_by_force(name="P02_FN4_transmission_by_force.png",
+                              tiers=(1, 2, 3), tier_label="tiers 1–3 (primary)"):
+    """FN-4 (P2-D form) — speckle-matched transmission fit at each force level.
+
+    The transmission *fit* is an OLS linear regression of ln|Δy| on y-distance
+    (top-right panel shows this explicitly); the exponential curve disp =
+    A·e^(−d/λ) is that same line in linear space, and λ = −1/slope is the decay
+    length constant. Primary speckles only (no non-stimulus); `tiers` selects
+    which primary tiers are pooled.
+    """
     roles = trial_roles()
     levels = [12, 15, "max"]
     lvcol = {12: "#74add1", 15: "#4575b4", "max": "#313695"}
-    fig = plt.figure(figsize=(6 * len(roles), 10))
-    gs = fig.add_gridspec(2, 1, height_ratios=[0.8, 1.1], hspace=0.3)
-
-    # (top) method panel — how each force level is sampled (on the R trial)
-    axm = fig.add_subplot(gs[0])
     mrole = "R" if ma.retest_present() else roles[0][0]
+    fig = plt.figure(figsize=(6 * len(roles), 10.5))
+    gs = fig.add_gridspec(2, 1, height_ratios=[0.85, 1.1], hspace=0.34)
+    topgs = gs[0].subgridspec(1, 2, wspace=0.2, width_ratios=[1.35, 1])
+
+    # (top-left) how each force level is sampled
+    axm = fig.add_subplot(topgs[0, 0])
     t0 = _load(mrole)
     tf = t0.force["t_s"].to_numpy(); F = t0.force[FORCE_SIGNAL].to_numpy()
     cid = t0.force["contact_id"].to_numpy()
@@ -1640,42 +1675,69 @@ def fig_transmission_by_force(name="P02_FN4_transmission_by_force.png"):
                             edgecolors="#111")
         first = False
     axm.set_title(f"How each force level is sampled ({mrole}): first loading "
-                  "crossing → synced camera frame → speckle |Δy|",
-                  fontweight="bold", fontsize=10)
+                  "crossing → synced camera frame → |Δy|",
+                  fontweight="bold", fontsize=9.5)
     axm.set_xlabel("probe time t_s (s)"); axm.set_ylabel(f"{FORCE_SIGNAL} (N)")
     axm.grid(alpha=0.2); axm.legend(fontsize=8, loc="upper right")
 
-    # (bottom) transmission fits per trial
+    # (top-right) the fit itself: OLS linear regression of ln|Δy| on distance
+    axd = fig.add_subplot(topgs[0, 1])
+    yd, u = _trans_points(t0, "max", tiers)
+    fit = _loglin_fit(yd, u)
+    ok = u > 0.1
+    axd.scatter(yd[ok], np.log(u[ok]), s=24, color=lvcol["max"], alpha=0.6,
+                edgecolors="#333", linewidths=0.3)
+    if fit:
+        xs = np.linspace(0, yd.max(), 50)
+        axd.plot(xs, fit["slope"] * xs + fit["intercept"], color="#111", lw=2)
+        axd.text(0.04, 0.06,
+                 f"ln|Δy| = {fit['intercept']:.2f} − d/{fit['lam']:.0f}\n"
+                 f"slope = {fit['slope']:.4f} mm⁻¹\n"
+                 f"λ = −1/slope = {fit['lam']:.0f} mm\n"
+                 f"R² = {fit['r2']:.2f}  (n={fit['n']})",
+                 transform=axd.transAxes, fontsize=8.5, va="bottom",
+                 family="monospace",
+                 bbox=dict(boxstyle="round", fc="#f5f7fa", ec="#bbb"))
+    axd.set_title(f"The fit = OLS linear regression in log space ({mrole}, max F)",
+                  fontweight="bold", fontsize=9.5)
+    axd.set_xlabel("y-distance from thumb (mm)"); axd.set_ylabel("ln |Δy|  (mm)")
+    axd.grid(alpha=0.25)
+
+    # (bottom) transmission fits per trial, one exp curve per force level
     bot = gs[1].subgridspec(1, len(roles), wspace=0.25)
     for i, (role, lab) in enumerate(roles):
         ax = fig.add_subplot(bot[0, i])
-        t = _load(role); rest = classify(t).set_index("square_id")
+        t = _load(role)
         for lv in levels:
-            d = sample_at_force(t, lv); d = d[(d.side == t.primary) & d.primary]
-            if not len(d):
+            yd, u = _trans_points(t, lv, tiers)
+            if not len(yd):
                 continue
-            yd = np.array([ydist_mm(t, rest.loc[s, "cy_rest"], t.primary)
-                           for s in d.square_id]).ravel()
-            u = d["dy_cm"].to_numpy() * 10.0
             c = lvcol[lv]; lvl = "max F" if lv == "max" else f"{lv} N"
             ax.scatter(yd, u, s=26, color=c, alpha=0.55, edgecolors="#333",
                        linewidths=0.3)
-            fit = _exp_fit(yd, u)
-            if fit and np.isfinite(fit[1]):
+            fit = _loglin_fit(yd, u)
+            if fit and np.isfinite(fit["lam"]):
                 xs = np.linspace(0, yd.max(), 100)
-                ax.plot(xs, fit[0] * np.exp(-xs / fit[1]), color=c, lw=2,
-                        label=f"{lvl}  (λ={fit[1]:.0f} mm)")
+                ax.plot(xs, fit["A"] * np.exp(-xs / fit["lam"]), color=c, lw=2,
+                        label=f"{lvl}:  λ={fit['lam']:.0f} mm, R²={fit['r2']:.2f}")
             else:
                 ax.plot([], [], color=c, label=lvl)
         ax.set_title(f"{lab} — side {t.primary}", fontweight="bold", fontsize=10)
         ax.set_xlabel("y-distance from thumb (mm)"); ax.grid(alpha=0.25)
-        ax.legend(fontsize=8)
+        ax.legend(fontsize=7.5, title=tier_label, title_fontsize=7.5)
         if i == 0:
             ax.set_ylabel("speckle |Δy| at force (mm)")
-    fig.suptitle("FN-4  Speckle-matched transmission fit at each force level "
-                 "(disp = A·e^(−d/λ)) — P02", fontsize=13, fontweight="bold")
+    fig.suptitle(f"FN-4  Speckle-matched transmission fit at each force level — "
+                 f"{tier_label}   (disp = A·e^(−d/λ), λ = −1/slope of ln|Δy| vs d) — P02",
+                 fontsize=12.5, fontweight="bold")
     fig.tight_layout(rect=(0, 0, 1, 0.96))
     return _savefig(fig, name)
+
+
+def fig_transmission_tier1(name="P02_FN4b_transmission_tier1.png"):
+    """FN-4b — same transmission fit using TIER-1 speckles only (central column)."""
+    return fig_transmission_by_force(name=name, tiers=(1,),
+                                     tier_label="tier 1 only (primary)")
 
 
 # --------------------------------------------------------------------------- #
@@ -1684,6 +1746,7 @@ BUILDERS = [
     ("FN-2", fig_rest_max_all),
     ("FN-3", fig_probe_overview),
     ("FN-4", fig_transmission_by_force),
+    ("FN-4b", fig_transmission_tier1),
     ("P2-A", fig_P2A_row_definition),
     ("P2-B", fig_P2B_peak_by_row_tiers),
     ("P2-C", fig_P2C_by_row_force),
