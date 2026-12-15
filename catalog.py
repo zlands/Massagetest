@@ -1648,8 +1648,8 @@ def fig_transmission_by_force(name="P02_FN4_transmission_by_force.png",
     levels = [12, 15, "max"]
     lvcol = {12: "#74add1", 15: "#4575b4", "max": "#313695"}
     mrole = "R" if ma.retest_present() else roles[0][0]
-    fig = plt.figure(figsize=(6 * len(roles), 10.5))
-    gs = fig.add_gridspec(2, 1, height_ratios=[0.85, 1.1], hspace=0.34)
+    fig = plt.figure(figsize=(6 * len(roles), 13))
+    gs = fig.add_gridspec(3, 1, height_ratios=[0.8, 1.05, 0.72], hspace=0.42)
     topgs = gs[0].subgridspec(1, 2, wspace=0.2, width_ratios=[1.35, 1])
 
     # (top-left) how each force level is sampled
@@ -1727,6 +1727,39 @@ def fig_transmission_by_force(name="P02_FN4_transmission_by_force.png",
         ax.legend(fontsize=7.5, title=tier_label, title_fontsize=7.5)
         if i == 0:
             ax.set_ylabel("speckle |Δy| at force (mm)")
+
+    # (row 3) bilateral boxplot — R vs L transmitted |Δy| at each force level
+    import matplotlib.patches as mpatches
+    axb = fig.add_subplot(gs[2])
+    tR = _load("R"); tL = _load("L")
+    rlab = "R (retest)" if ma.retest_present() else "R"
+    for k, lv in enumerate(levels):
+        _, uR = _trans_points(tR, lv, tiers)
+        _, uL = _trans_points(tL, lv, tiers)
+        for u, off, side in [(uR, -0.19, "R"), (uL, 0.19, "L")]:
+            if not len(u):
+                continue
+            bp = axb.boxplot([u], positions=[k + off], widths=0.33,
+                             patch_artist=True, manage_ticks=False)
+            bp["boxes"][0].set_facecolor(SIDE_COLOR[side])
+            bp["boxes"][0].set_alpha(0.6)
+            bp["medians"][0].set_color("#111")
+        if len(uR) and len(uL):
+            mr, ml = np.median(uR), np.median(uL)
+            pct = (mr - ml) / (0.5 * (abs(mr) + abs(ml))) * 100
+            ytxt = max(np.percentile(uR, 90), np.percentile(uL, 90)) * 1.08
+            axb.text(k, ytxt, f"R−L {pct:+.0f}%", ha="center",
+                     fontsize=9, fontweight="bold", color="#333")
+    axb.set_xticks(range(len(levels)))
+    axb.set_xticklabels(["12 N", "15 N", "max F"])
+    axb.set_ylabel("speckle |Δy| (mm)")
+    axb.set_title(f"Bilateral transmission: {rlab} vs L per force level "
+                  "(primary speckles)", fontweight="bold", fontsize=10)
+    axb.grid(alpha=0.2, axis="y")
+    axb.legend(handles=[mpatches.Patch(color=SIDE_COLOR["R"], alpha=0.6, label=rlab),
+                        mpatches.Patch(color=SIDE_COLOR["L"], alpha=0.6, label="L")],
+               fontsize=8, loc="upper right")
+
     fig.suptitle(f"FN-4  Speckle-matched transmission fit at each force level — "
                  f"{tier_label}   (disp = A·e^(−d/λ), λ = −1/slope of ln|Δy| vs d) — P02",
                  fontsize=12.5, fontweight="bold")
