@@ -364,7 +364,7 @@ def fig_summary(R, L, summ, name="P02_v2_mechanics_summary.png"):
     fig.suptitle("P02  V2 mechanics families §5–§9  (R retest vs L)", fontsize=14, fontweight="bold")
     fig.tight_layout(rect=(0, 0, 1, 0.96))
     os.makedirs(CAT_DIR, exist_ok=True)
-    p = os.path.join(CAT_DIR, name)
+    p = os.path.join(CAT_DIR, name.replace("P02", ma.PARTICIPANT))
     fig.savefig(p, dpi=150, bbox_inches="tight"); plt.close(fig)
     return p
 

@@ -36,7 +36,21 @@ import reproduce_metrics as rm
 CAT_DIR = cat.CAT_DIR
 SIG = ma.FORCE_SIGNAL
 PROBE = os.path.join(ma.ROOT, "ProbeData")
+# Delivery-metrics stems per role (P02 default; ma.configure() repoints these
+# per participant via discovery). May be absent for a participant with no
+# precomputed delivery files — probe metrics then fall back to NaN.
 ROLE_PROBE = {"R_pre": "p02-r-pre-i", "L": "p02-left-i-pre", "R": "p02-r-inf-retest"}
+
+
+def _deliv(role):
+    """Ground-truth delivery_metrics for a role, or None if unavailable.
+    'R' reuses the 'R_pre' file when no retest delivery exists (basic mode)."""
+    stem = ROLE_PROBE.get(role) or (ROLE_PROBE.get("R_pre") if role == "R" else None)
+    if stem:
+        p = os.path.join(PROBE, f"{stem}_delivery_metrics.csv")
+        if os.path.exists(p):
+            return pd.read_csv(p)
+    return None
 
 CAT_COLOR = {
     "Displacement": "#2471a3",   # blue
@@ -122,7 +136,7 @@ def trial_metrics(trial, role, stat) -> dict:
     near, far = cat.near_row(trial), _far_row(trial)
     near_sub, far_sub = prim[prim.row == near], prim[prim.row == far]
     pk = cat.peak_disp(trial); pkp = pk[(pk.side == trial.primary) & pk.primary]
-    deliv = pd.read_csv(os.path.join(PROBE, f"{ROLE_PROBE[role]}_delivery_metrics.csv"))
+    deliv = _deliv(role)
     sh = cat.shear_modulus(trial, 12)
     ns = dt[dt.tier == 4]
 
@@ -162,11 +176,11 @@ def trial_metrics(trial, role, stat) -> dict:
     v["near:far ratio at start+10N"] = (v["near-row disp at start+10N"] /
                                         v["far-row disp at start+10N"]
                                         if v["far-row disp at start+10N"] else np.nan)
-    # Probe (ground truth, 3 pulls)
-    v["peak Fxy_global"] = S(deliv["F_max_N"])
+    # Probe (ground truth, 3 pulls); NaN where delivery metrics are unavailable
+    v["peak Fxy_global"] = S(deliv["F_max_N"]) if deliv is not None else np.nan
     v["F_at_start (pull-start bias)"] = S(pd.Series(list(rm._baseline(trial).values())))
-    v["probe disp at peak F"] = S(deliv["d_at_Fmax_cm"])
-    v["probe disp max"] = S(deliv["d_peak_3D_cm"])
+    v["probe disp at peak F"] = S(deliv["d_at_Fmax_cm"]) if deliv is not None else np.nan
+    v["probe disp max"] = S(deliv["d_peak_3D_cm"]) if deliv is not None else np.nan
     # Decay (fits; stat-invariant)
     yv = pkp.assign(yd=pkp.square_id.map(ydist))
     v["|y-decay slope| T1"] = abs(slope(yv["yd"].to_numpy(), yv["peak_dy_cm"].to_numpy()))
@@ -211,7 +225,7 @@ def raw_distributions(trial, role) -> dict:
     near, far = cat.near_row(trial), _far_row(trial)
     near_sub, far_sub = prim[prim.row == near], prim[prim.row == far]
     pk = cat.peak_disp(trial); pkp = pk[(pk.side == trial.primary) & pk.primary]
-    deliv = pd.read_csv(os.path.join(PROBE, f"{ROLE_PROBE[role]}_delivery_metrics.csv"))
+    deliv = _deliv(role)
     ns = dt[dt.tier == 4]
 
     def arr(s):
@@ -243,10 +257,10 @@ def raw_distributions(trial, role) -> dict:
     d["k @ [12,15]N far-row"] = ksec(far_sub, 12, 15)
     d["k @ [10,17]N near-row"] = ksec(near_sub, 10, 17)
     d["k @ [10,17]N far-row"] = ksec(far_sub, 10, 17)
-    d["peak Fxy_global"] = arr(deliv["F_max_N"])
+    d["peak Fxy_global"] = arr(deliv["F_max_N"]) if deliv is not None else arr([])
     d["F_at_start (pull-start bias)"] = arr(pd.Series(list(rm._baseline(trial).values())))
-    d["probe disp at peak F"] = arr(deliv["d_at_Fmax_cm"])
-    d["probe disp max"] = arr(deliv["d_peak_3D_cm"])
+    d["probe disp at peak F"] = arr(deliv["d_at_Fmax_cm"]) if deliv is not None else arr([])
+    d["probe disp max"] = arr(deliv["d_peak_3D_cm"]) if deliv is not None else arr([])
     return d
 
 
@@ -281,7 +295,7 @@ def plot_boxgrid(name="P02_metric_boxgrid.png"):
                  fontsize=14, fontweight="bold")
     fig.tight_layout(rect=(0, 0, 1, 0.985))
     os.makedirs(CAT_DIR, exist_ok=True)
-    p = os.path.join(CAT_DIR, name)
+    p = os.path.join(CAT_DIR, name.replace("P02", ma.PARTICIPANT))
     fig.savefig(p, dpi=130, bbox_inches="tight"); plt.close(fig)
     return p
 
@@ -354,7 +368,7 @@ def plot_breakdown(col, label, name, roleA="R", roleB="L",
                  f"({labA} vs {labB})", fontsize=13, fontweight="bold")
     fig.tight_layout(rect=(0, 0, 1, 0.95))
     os.makedirs(CAT_DIR, exist_ok=True)
-    p = os.path.join(CAT_DIR, name)
+    p = os.path.join(CAT_DIR, name.replace("P02", ma.PARTICIPANT))
     fig.savefig(p, dpi=140, bbox_inches="tight"); plt.close(fig)
     return p
 
@@ -404,7 +418,7 @@ def plot_panel(df, pct_col, a_lab, b_lab, title, name):
     ax.legend(handles, CAT_COLOR.keys(), loc="lower right", fontsize=7, framealpha=0.9, ncol=2)
     fig.tight_layout()
     os.makedirs(CAT_DIR, exist_ok=True)
-    p = os.path.join(CAT_DIR, name)
+    p = os.path.join(CAT_DIR, name.replace("P02", ma.PARTICIPANT))
     fig.savefig(p, dpi=150, bbox_inches="tight"); plt.close(fig)
     return p
 

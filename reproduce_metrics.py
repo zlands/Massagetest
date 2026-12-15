@@ -227,7 +227,7 @@ def side_records(trial, sidelab) -> list[dict]:
     _emit(recs, "mechanical", "contact_area_A", "pooled", "all", chords * 20 / 100.0, "cm2")
 
     for r in recs:
-        r["pid"] = "P02"; r["sidelab"] = sidelab
+        r["pid"] = ma.PARTICIPANT; r["sidelab"] = sidelab
     return recs
 
 
@@ -284,7 +284,9 @@ def build(write=True):
 
     cmp = None
     if os.path.exists(REF_PATH):
-        ref = pd.read_csv(REF_PATH); ref = ref[ref.pid == "P02"].copy()
+        # Compare only when the reference table has this participant (P02 here);
+        # a new participant simply skips the comparison figure.
+        ref = pd.read_csv(REF_PATH); ref = ref[ref.pid == ma.PARTICIPANT].copy()
         ref["mb"] = ref["metric"].str.replace("_median", "", regex=False)
         ref["ours"] = ref["mb"].map(lambda m: REF2OURS.get(m, m))
         pooled = wide[wide.scope == "pooled"]
@@ -341,7 +343,7 @@ def plot_comparison(cmp, name="P02_vs_reference.png"):
                  fontsize=13, fontweight="bold")
     fig.tight_layout(rect=(0, 0, 1, 0.95))
     os.makedirs(CAT_DIR, exist_ok=True)
-    p = os.path.join(CAT_DIR, name)
+    p = os.path.join(CAT_DIR, name.replace("P02", ma.PARTICIPANT))
     fig.savefig(p, dpi=150, bbox_inches="tight"); plt.close(fig)
     return p
 

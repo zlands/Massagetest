@@ -41,6 +41,8 @@ Figures are written to ./figures/ .
 from __future__ import annotations
 
 import os
+import re
+import glob
 from dataclasses import dataclass, field
 
 import numpy as np
@@ -118,18 +120,147 @@ class Trial:
         return self
 
 
-# The three trials in this dataset. File stems differ between the camera side
-# and the probe side, so each trial spells both out explicitly.
-TRIALS = [
-    Trial("Right — inferior (pre)",        "P02-r-pre-inf",        "pre-r-inf",       "right_inf_pre"),
-    Trial("Left — inferior (pre)",         "P02-L-pre-inf",        "p02-pre-l-inf",   "left_inf_pre"),
-    Trial("Right — inferior (pre, retest)", "P02-r-pre-inf-retest", "p02-r-inf-retest", "right_inf_retest"),
-]
-
 PULL_COLORS = ["#2a7fb8", "#d1495b", "#52a675"]   # one per pull, colourblind-safe
 
-# Role of each entry in TRIALS (aligned by index).
-ROLE_OF = ["R_pre", "L", "R"]
+# --------------------------------------------------------------------------- #
+# Trial discovery — match speckle / cleaned-probe / delivery files by tokens   #
+# so the pipeline runs on any participant with the same folder layout. File    #
+# stems differ between the three file families (e.g. for P02 the same right-pre #
+# trial is "P02-r-pre-inf" / "pre-r-inf" / "p02-r-pre-i"), so we match on      #
+# side / retest / phase / direction tokens rather than exact names.            #
+# --------------------------------------------------------------------------- #
+
+def _tokens(stem: str) -> dict:
+    s = stem.lower()
+    side = ("R" if re.search(r"(^|[-_])(r|right)([-_]|$)", s) else
+            "L" if re.search(r"(^|[-_])(l|left)([-_]|$)", s) else None)
+    return dict(side=side,
+                retest=("retest" in s) or ("retry" in s),
+                phase="post" if "post" in s else ("pre" if "pre" in s else None),
+                dirs={d for d in ("inf", "sup", "diag", "med", "lat") if d in s})
+
+
+def _score(a: dict, b: dict) -> int:
+    if a["side"] != b["side"]:
+        return -1                                   # side mismatch disqualifies
+    return (2 + (2 if a["retest"] == b["retest"] else 0)
+            + (1 if a["phase"] and a["phase"] == b["phase"] else 0)
+            + len(a["dirs"] & b["dirs"]))
+
+
+def _best(ref: dict, cands: list, used: set):
+    scored = sorted(((_score(ref, _tokens(c)), c) for c in cands if c not in used),
+                    reverse=True)
+    return scored[0][1] if scored and scored[0][0] >= 0 else None
+
+
+def _stems(folder: str, suffix: str) -> list:
+    n = len(suffix)
+    return sorted(os.path.basename(p)[:-n]
+                  for p in glob.glob(os.path.join(folder, f"*{suffix}")))
+
+
+def discover():
+    """Build (TRIALS, delivery_stems) for the current ROOT by filename tokens."""
+    sp = _stems(SPECKLE_DIR, "_raw.csv")
+    cleaned = _stems(PROBE_DIR, "_force_cleaned.csv")
+    deliv = _stems(PROBE_DIR, "_delivery_metrics.csv")
+    trials, used = [], set()
+    for s in sp:
+        ts = _tokens(s)
+        pm = _best(ts, cleaned, used)
+        if pm:
+            used.add(pm)
+        side = ts["side"] or "?"
+        tag = "-".join(sorted(ts["dirs"])) or "na"
+        suffix = "-retest" if ts["retest"] else ""
+        slug = f"{PARTICIPANT}_{side}_{tag}{suffix}".lower()
+        label = (f"{'Right' if side == 'R' else 'Left' if side == 'L' else side} — "
+                 f"{tag}{' (retest)' if ts['retest'] else ''}")
+        trials.append(Trial(label, s, pm, slug))
+    return trials, deliv
+
+
+def _assign_roles(trials: list) -> dict:
+    """Map canonical roles to TRIALS indices: L, R_pre (right non-retest),
+    R (right retest). A lone right trial becomes R_pre, and R then falls back
+    to it (see catalog._load), so bilateral R-vs-L still runs without a retest."""
+    idx = {}
+    for i, t in enumerate(trials):
+        tok = _tokens(t.speckle_stem)
+        if tok["side"] == "L":
+            idx.setdefault("L", i)
+        elif tok["side"] == "R":
+            if tok["retest"]:
+                idx["R"] = i
+            else:
+                idx.setdefault("R_pre", i)
+    return idx
+
+
+def _assign_delivery(trials: list, role_index: dict, deliv: list) -> dict:
+    out, used = {}, set()
+    for role, i in role_index.items():
+        m = _best(_tokens(trials[i].speckle_stem), deliv, used)
+        if m:
+            used.add(m); out[role] = m
+    return out
+
+
+def _repoint_modules():
+    """Push the current paths into every already-imported downstream module
+    (their CAT_DIR / PROBE / ROLE_PROBE were captured at import time)."""
+    import sys
+    cat_dir = os.path.join(ROOT, "catalog")
+    for name in ("catalog", "reproduce_metrics", "v2_families", "panel_metrics"):
+        m = sys.modules.get(name)
+        if m is not None and hasattr(m, "CAT_DIR"):
+            m.CAT_DIR = cat_dir
+    pmod = sys.modules.get("panel_metrics")
+    if pmod is not None:
+        pmod.PROBE = PROBE_DIR
+        pmod.ROLE_PROBE = dict(DELIVERY_STEM)
+
+
+def configure(analysis_dir: str | None = None):
+    """Point the whole pipeline at an analysis folder and (re)discover trials.
+
+    analysis_dir : path (absolute, or relative to this file); None -> the
+    bundled P02 dataset. Rebuilds TRIALS / ROLE_INDEX / ROLE_OF / DELIVERY_STEM
+    and repoints every already-imported module's output dir, so the advanced
+    steps (8-14) run on any participant with the same folder layout.
+    """
+    global ROOT, SPECKLE_DIR, PROBE_DIR, PARTICIPANT
+    global TRIALS, ROLE_INDEX, ROLE_OF, DELIVERY_STEM
+    if analysis_dir is None:
+        ROOT = os.path.join(HERE, "P02-ANALYSIS-12-7")
+    elif os.path.isabs(analysis_dir):
+        ROOT = analysis_dir
+    else:
+        ROOT = os.path.join(HERE, analysis_dir)
+    SPECKLE_DIR = os.path.join(ROOT, "SpeckleData")
+    PROBE_DIR = os.path.join(ROOT, "ProbeData")
+    PARTICIPANT = os.path.basename(os.path.normpath(ROOT)).split("-")[0].upper()
+    TRIALS, deliv = discover()
+    ROLE_INDEX = _assign_roles(TRIALS)
+    ROLE_OF = [next((r for r, j in ROLE_INDEX.items() if j == i), None)
+               for i in range(len(TRIALS))]
+    DELIVERY_STEM = _assign_delivery(TRIALS, ROLE_INDEX, deliv)
+    _repoint_modules()
+    return TRIALS
+
+
+# Module-level state (filled by configure); discover the default P02 dataset
+# at import so the module is immediately usable.
+TRIALS: list = []
+ROLE_INDEX: dict = {}
+ROLE_OF: list = []
+DELIVERY_STEM: dict = {}
+PARTICIPANT = "P02"
+try:
+    configure(None)
+except Exception:                                   # keep import working anyway
+    pass
 
 
 def _trial_files(t: "Trial") -> dict:
@@ -143,17 +274,26 @@ def _trial_files(t: "Trial") -> dict:
     }
 
 
+CANON_ROLES = ("R_pre", "L", "R")
+
+
 def check_files(verbose: bool = True) -> dict:
-    """Report, per role, whether all required input files are present."""
+    """Report, per canonical role, whether all required input files are present."""
     report = {}
-    for role, t in zip(ROLE_OF, TRIALS):
+    for role in CANON_ROLES:
+        if role not in ROLE_INDEX:
+            report[role] = dict(label="(not found)", present=False,
+                                status={}, files={})
+            continue
+        t = TRIALS[ROLE_INDEX[role]]
         files = _trial_files(t)
         status = {k: os.path.exists(v) for k, v in files.items()}
-        report[role] = dict(label=t.label, present=all(status.values()),
+        report[role] = dict(label=t.label,
+                            present=bool(status) and all(status.values()),
                             status=status, files=files)
     if verbose:
         print(f"Input-file check  —  {ROOT}")
-        for role in ROLE_OF:
+        for role in CANON_ROLES:
             r = report[role]
             print(f"  [{'OK ' if r['present'] else 'MISSING':>7}] {role:6s} {r['label']}")
             for k, ok in r["status"].items():
@@ -171,7 +311,7 @@ def resolve_mode(report: dict | None = None):
     Returns (mode, set_of_present_roles).
     """
     report = report or check_files(verbose=False)
-    have = {r for r in ROLE_OF if report[r]["present"]}
+    have = {r for r in CANON_ROLES if report[r]["present"]}
     if {"R_pre", "L", "R"} <= have:
         return "full", have
     if {"R_pre", "L"} <= have:
@@ -180,7 +320,7 @@ def resolve_mode(report: dict | None = None):
 
 
 def retest_present() -> bool:
-    return check_files(verbose=False)["R"]["present"]
+    return "R" in ROLE_INDEX and check_files(verbose=False)["R"]["present"]
 
 
 # --------------------------------------------------------------------------- #

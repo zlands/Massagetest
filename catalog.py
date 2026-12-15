@@ -82,12 +82,15 @@ def classify(trial: ma.Trial) -> pd.DataFrame:
 
 
 def _load(role_or_index) -> ma.Trial:
-    role = role_or_index if isinstance(role_or_index, str) else None
-    # When the right-side retest wasn't collected, "R" falls back to the
-    # right-side pre trial so bilateral (R vs L) analysis still runs.
-    if role == "R" and not ma.retest_present():
-        role = "R_pre"
-    idx = ROLE_INDEX[role] if role is not None else role_or_index
+    if isinstance(role_or_index, str):
+        role = role_or_index
+        # When the right-side retest wasn't collected, "R" falls back to the
+        # right-side pre trial so bilateral (R vs L) analysis still runs.
+        if role == "R" and role not in ma.ROLE_INDEX:
+            role = "R_pre"
+        idx = ma.ROLE_INDEX[role]
+    else:
+        idx = role_or_index
     t = ma.TRIALS[idx]
     if t.speckle is None:
         t.load()
@@ -218,6 +221,7 @@ def peak_disp(trial: ma.Trial) -> pd.DataFrame:
 
 
 def _savefig(fig, name: str) -> str:
+    name = name.replace("P02", ma.PARTICIPANT)      # per-participant filenames
     os.makedirs(CAT_DIR, exist_ok=True)
     path = os.path.join(CAT_DIR, name)
     fig.savefig(path, dpi=150, bbox_inches="tight")
