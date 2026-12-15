@@ -1414,8 +1414,276 @@ def fig_P2Z_explained(name="P02-Z_shear_explained.png"):
     return _savefig(fig, name)
 
 
+# =========================================================================== #
+# FN-1..FN-4 — notebook figures (per-trial, mode-aware)                        #
+# =========================================================================== #
+
+def trial_roles():
+    """(role, label) for every loaded trial; pre/retest included when present."""
+    if ma.retest_present():
+        return [("R_pre", "R (pre)"), ("L", "L"), ("R", "R (retest)")]
+    return [("R", "R"), ("L", "L")]
+
+
+def fig_sel_tiers_rows(name="P02_FN1_tiers_rows_per_trial.png"):
+    """FN-1 (P2-A form) — speckle selection in tiers & rows, one panel per trial."""
+    roles = trial_roles()
+    fig, axes = plt.subplots(1, len(roles), figsize=(6.5 * len(roles), 7),
+                             squeeze=False)
+    axes = axes[0]
+    for ax, (role, lab) in zip(axes, roles):
+        t = _load(role); rest = classify(t)
+        tcx = rest.attrs["tcx"]; side = t.primary
+        pxmm = t.cal[side].px_per_cm / 10.0
+        prim = rest[rest.side == side]; other = rest[rest.side != side]
+        for half, c in [(TIER_EDGES_PX[2], "#f3f6f9"),
+                        (TIER_EDGES_PX[1], "#e8eef4"),
+                        (TIER_EDGES_PX[0], "#dbe6f0")]:
+            ax.axvspan(tcx - half, tcx + half, color=c, zorder=0)
+        for half in TIER_EDGES_PX:
+            for s in (-1, 1):
+                ax.axvline(tcx + s * half, color="#9bb4c9", lw=0.8, ls=":", zorder=1)
+        ax.axvline(tcx, color="#6b7b8c", lw=1.0, zorder=1)
+        cy = prim.cy_rest; bmax = int(cy.max() // 50)
+        xlo = prim.cx_rest.min() - 60; xhi = prim.cx_rest.max() + 60
+        for b in range(int(cy.min() // 50), bmax + 1):
+            y0 = b * 50; ax.axhline(y0, color="#cfd6dd", lw=0.7, zorder=1)
+            ax.text(xlo, y0 + 25, f"row {b + 9 - bmax}", va="center", ha="left",
+                    fontsize=8, color="#55606b", zorder=5)
+        ax.scatter(other.cx_rest, other.cy_rest, s=22, facecolors="none",
+                   edgecolors="#c3c9cf", linewidths=0.8, zorder=2,
+                   label="other-side / non-stim")
+        for tier in (1, 2, 3, 4):
+            sub = prim[prim.tier == tier]
+            if len(sub):
+                c, sz, tl = TIER_STYLE[tier]
+                ax.scatter(sub.cx_rest, sub.cy_rest, s=sz, color=c,
+                           edgecolors="#333", linewidths=0.5, zorder=3, label=tl)
+        bg = t.thumbs[t.thumbs.stage == "begin"]
+        ax.scatter(bg.x, bg.y, marker="*", s=160, color="#111", zorder=4,
+                   label="thumbs (begin)")
+        ax.set_aspect("equal"); ax.set_xlim(xlo, xhi); ax.invert_yaxis()
+        ax.set_title(f"{lab} — side {side}\n{pxmm:.2f} px/mm   "
+                     f"rows {int(prim.row.min())}–{int(prim.row.max())}",
+                     fontsize=10, fontweight="bold")
+        ax.set_xlabel("cx_rest (px) — thumb col centred"); ax.grid(alpha=0.12)
+        ax.legend(loc="lower right", fontsize=7)
+    axes[0].set_ylabel("cy_rest (px) — head up, row 9 bottom")
+    fig.suptitle("FN-1  Speckle selection: tiers & rows (per trial) — P02",
+                 fontsize=13, fontweight="bold")
+    fig.tight_layout(rect=(0, 0, 1, 0.95))
+    return _savefig(fig, name)
+
+
+def fig_rest_max_snapshots(role, name=None):
+    """FN-2 (P2-X form) — per-pull speckles rest → max movement + thumb, one trial."""
+    import matplotlib.lines as mlines
+    t = _load(role)
+    cls = classify(t).set_index("square_id")
+    tcx, tcy = cal.thumb_midpoint(t.thumbs)
+    fmx = frame_at_force(t, "max")
+    pulls = [p for p in (1, 2, 3) if p in fmx]
+    fig, axes = plt.subplots(1, len(pulls), figsize=(5.2 * len(pulls), 6),
+                             squeeze=False)
+    axes = axes[0]
+    for ax, pull in zip(axes, pulls):
+        for half in TIER_EDGES_PX:
+            for s in (-1, 1):
+                ax.axvline(tcx + s * half, color="#cdd7e0", lw=0.7, ls=":")
+        ppk = t.speckle[t.speckle.frame == fmx[pull]].set_index("square_id")
+        for sid, c in cls.iterrows():
+            base = TIER_STYLE[int(c.tier)][1]
+            col_s = (SIDE_COLOR[t.primary] if (c.primary and c.side == t.primary)
+                     else "#9aa0a6")
+            ax.scatter(c.cx_rest, c.cy_rest, s=base, facecolors="none",
+                       edgecolors="#bbb", linewidths=0.8, zorder=2)
+            if sid in ppk.index:
+                xp, yp = ppk.loc[sid, "cx"], ppk.loc[sid, "cy"]
+                ax.scatter(xp, yp, s=base, color=col_s, zorder=4,
+                           edgecolors="#333", linewidths=0.4)
+                ax.annotate("", (xp, yp), (c.cx_rest, c.cy_rest),
+                            arrowprops=dict(arrowstyle="->", color=col_s,
+                                            lw=0.6, alpha=0.7), zorder=1)
+        bg = t.thumbs[(t.thumbs.stage == "begin") & (t.thumbs.pull == pull)]
+        ax.scatter(bg.x, bg.y, marker="*", s=170, color="#111", zorder=5)
+        ax.plot(tcx, tcy, "k+", ms=8, zorder=5)
+        ax.set_aspect("equal"); ax.invert_yaxis()
+        ax.set_title(f"pull {pull}", fontweight="bold")
+        ax.set_xlabel("cx (px)"); ax.grid(alpha=0.15)
+    axes[0].set_ylabel("cy (px)")
+    pr = [mlines.Line2D([], [], marker="o", ls="", mfc="none", mec="#bbb",
+                        label="rest"),
+          mlines.Line2D([], [], marker="o", ls="", mfc=SIDE_COLOR[t.primary],
+                        mec="#333", label="max movement"),
+          mlines.Line2D([], [], marker="*", ls="", mfc="#111", mec="#111",
+                        ms=12, label="thumb (begin)")]
+    axes[-1].legend(handles=pr, loc="lower right", fontsize=7.5)
+    fig.suptitle(f"FN-2  Per-pull speckles rest → max + thumb — {role} "
+                 f"(side {t.primary}) — P02", fontsize=12, fontweight="bold")
+    fig.tight_layout(rect=(0, 0, 1, 0.95))
+    return _savefig(fig, name or f"P02_FN2_rest_max_{role.lower()}.png")
+
+
+def fig_rest_max_all(name=None):
+    """Build FN-2 for every loaded trial; return the last path."""
+    paths = [fig_rest_max_snapshots(role) for role, _ in trial_roles()]
+    return paths[-1]
+
+
+def _pull_stiffness(t, pull):
+    """Loading-phase slope of F vs probe-tip disp (N/cm) for one pull."""
+    f = t.force[t.force.contact_id == pull]
+    d = probe_tip_disp(t); d = d[d.contact_id == pull]
+    if len(f) < 4 or len(d) < 2:
+        return np.nan
+    F = f[FORCE_SIGNAL].to_numpy()
+    tipc = np.interp(f["t_s"].to_numpy(), d["t_s"].to_numpy(),
+                     d["tip_disp_cm"].to_numpy())
+    k = int(np.argmax(F))
+    if k < 3 or np.ptp(tipc[:k + 1]) < 1e-6:
+        return np.nan
+    return float(np.polyfit(tipc[:k + 1], F[:k + 1], 1)[0])
+
+
+def fig_probe_overview(name="P02_FN3_probe_overview.png"):
+    """FN-3 (P2-L + P2-O3 form) — per-pull F–d traces + peakF/disp/stiffness boxplots."""
+    roles = trial_roles()
+    fig = plt.figure(figsize=(5 * max(len(roles), 3), 9))
+    gs = fig.add_gridspec(2, 1, height_ratios=[1, 1], hspace=0.32)
+    top = gs[0].subgridspec(1, len(roles), wspace=0.25)
+    bot = gs[1].subgridspec(1, 3, wspace=0.3)
+
+    peakF, peakD, stiff, labs, cols = [], [], [], [], []
+    for i, (role, lab) in enumerate(roles):
+        t = _load(role); tip = probe_tip_disp(t)
+        ax = fig.add_subplot(top[0, i])
+        pf, pd_, ks = [], [], []
+        for j, p in enumerate((1, 2, 3)):
+            f = t.force[t.force.contact_id == p]; d = tip[tip.contact_id == p]
+            if not len(f) or not len(d):
+                continue
+            tipc = np.interp(f["t_s"].to_numpy(), d["t_s"].to_numpy(),
+                             d["tip_disp_cm"].to_numpy())
+            ax.plot(tipc, f[FORCE_SIGNAL].to_numpy(), color=ma.PULL_COLORS[j],
+                    lw=1.3, label=f"pull {p}")
+            pf.append(float(f[FORCE_SIGNAL].max()))
+            pd_.append(float(d["tip_disp_cm"].max()))
+            k = _pull_stiffness(t, p)
+            if np.isfinite(k):
+                ks.append(k)
+        ax.set_title(f"{lab} — side {t.primary}", fontweight="bold", fontsize=10)
+        ax.set_xlabel("probe tip disp (cm)"); ax.grid(alpha=0.25)
+        ax.legend(fontsize=7)
+        if i == 0:
+            ax.set_ylabel(f"force {FORCE_SIGNAL} (N)")
+        peakF.append(pf or [np.nan]); peakD.append(pd_ or [np.nan])
+        stiff.append(ks or [np.nan]); labs.append(lab)
+        cols.append(SIDE_COLOR[t.primary])
+
+    for ax, vals, ylab, title in [
+            (fig.add_subplot(bot[0, 0]), peakF, "peak F (N)", "peak force"),
+            (fig.add_subplot(bot[0, 1]), peakD, "peak tip disp (cm)", "peak displacement"),
+            (fig.add_subplot(bot[0, 2]), stiff, "stiffness (N/cm)", "probe stiffness")]:
+        bp = ax.boxplot(vals, patch_artist=True, widths=0.55)
+        for patch, c in zip(bp["boxes"], cols):
+            patch.set_facecolor(c); patch.set_alpha(0.55)
+        for i, v in enumerate(vals):
+            ax.scatter([i + 1] * len(v), v, s=18, color="#333", zorder=3)
+        ax.set_xticks(range(1, len(labs) + 1)); ax.set_xticklabels(labs)
+        ax.set_ylabel(ylab); ax.set_title(title, fontweight="bold", fontsize=10)
+        ax.grid(alpha=0.2, axis="y")
+    fig.suptitle("FN-3  Probe overview: per-pull F–d traces + peak F / displacement / "
+                 "stiffness — P02", fontsize=13, fontweight="bold")
+    fig.tight_layout(rect=(0, 0, 1, 0.95))
+    return _savefig(fig, name)
+
+
+def _exp_fit(d_mm, u_mm):
+    """A, lambda for u = A*exp(-d/lambda); None if too few responding points."""
+    ok = u_mm > 0.1
+    if ok.sum() < 3:
+        return None
+    b = np.polyfit(d_mm[ok], np.log(u_mm[ok]), 1)
+    lam = -1.0 / b[0] if b[0] < 0 else np.nan
+    return float(np.exp(b[1])), float(lam)
+
+
+def fig_transmission_by_force(name="P02_FN4_transmission_by_force.png"):
+    """FN-4 (P2-D form) — speckle-matched transmission fit at each force level."""
+    roles = trial_roles()
+    levels = [12, 15, "max"]
+    lvcol = {12: "#74add1", 15: "#4575b4", "max": "#313695"}
+    fig = plt.figure(figsize=(6 * len(roles), 10))
+    gs = fig.add_gridspec(2, 1, height_ratios=[0.8, 1.1], hspace=0.3)
+
+    # (top) method panel — how each force level is sampled (on the R trial)
+    axm = fig.add_subplot(gs[0])
+    mrole = "R" if ma.retest_present() else roles[0][0]
+    t0 = _load(mrole)
+    tf = t0.force["t_s"].to_numpy(); F = t0.force[FORCE_SIGNAL].to_numpy()
+    cid = t0.force["contact_id"].to_numpy()
+    axm.plot(tf, F, color="#333", lw=1.0)
+    for lv in (12, 15):
+        axm.axhline(lv, color=lvcol[lv], ls="--", lw=1, label=f"{lv} N")
+    first = True
+    for p in (1, 2, 3):
+        w = np.where(cid == p)[0]
+        if not len(w):
+            continue
+        Fw = F[w]; kpk = int(np.argmax(Fw))
+        axm.scatter(tf[w[kpk]], Fw[kpk], color=lvcol["max"], s=50, zorder=5,
+                    marker="^", label="max F" if first else None)
+        for lv in (12, 15):
+            hit = np.where(Fw[:kpk + 1] >= lv)[0]
+            if len(hit):
+                axm.scatter(tf[w[hit[0]]], lv, color=lvcol[lv], s=40, zorder=5,
+                            edgecolors="#111")
+        first = False
+    axm.set_title(f"How each force level is sampled ({mrole}): first loading "
+                  "crossing → synced camera frame → speckle |Δy|",
+                  fontweight="bold", fontsize=10)
+    axm.set_xlabel("probe time t_s (s)"); axm.set_ylabel(f"{FORCE_SIGNAL} (N)")
+    axm.grid(alpha=0.2); axm.legend(fontsize=8, loc="upper right")
+
+    # (bottom) transmission fits per trial
+    bot = gs[1].subgridspec(1, len(roles), wspace=0.25)
+    for i, (role, lab) in enumerate(roles):
+        ax = fig.add_subplot(bot[0, i])
+        t = _load(role); rest = classify(t).set_index("square_id")
+        for lv in levels:
+            d = sample_at_force(t, lv); d = d[(d.side == t.primary) & d.primary]
+            if not len(d):
+                continue
+            yd = np.array([ydist_mm(t, rest.loc[s, "cy_rest"], t.primary)
+                           for s in d.square_id]).ravel()
+            u = d["dy_cm"].to_numpy() * 10.0
+            c = lvcol[lv]; lvl = "max F" if lv == "max" else f"{lv} N"
+            ax.scatter(yd, u, s=26, color=c, alpha=0.55, edgecolors="#333",
+                       linewidths=0.3)
+            fit = _exp_fit(yd, u)
+            if fit and np.isfinite(fit[1]):
+                xs = np.linspace(0, yd.max(), 100)
+                ax.plot(xs, fit[0] * np.exp(-xs / fit[1]), color=c, lw=2,
+                        label=f"{lvl}  (λ={fit[1]:.0f} mm)")
+            else:
+                ax.plot([], [], color=c, label=lvl)
+        ax.set_title(f"{lab} — side {t.primary}", fontweight="bold", fontsize=10)
+        ax.set_xlabel("y-distance from thumb (mm)"); ax.grid(alpha=0.25)
+        ax.legend(fontsize=8)
+        if i == 0:
+            ax.set_ylabel("speckle |Δy| at force (mm)")
+    fig.suptitle("FN-4  Speckle-matched transmission fit at each force level "
+                 "(disp = A·e^(−d/λ)) — P02", fontsize=13, fontweight="bold")
+    fig.tight_layout(rect=(0, 0, 1, 0.96))
+    return _savefig(fig, name)
+
+
 # --------------------------------------------------------------------------- #
 BUILDERS = [
+    ("FN-1", fig_sel_tiers_rows),
+    ("FN-2", fig_rest_max_all),
+    ("FN-3", fig_probe_overview),
+    ("FN-4", fig_transmission_by_force),
     ("P2-A", fig_P2A_row_definition),
     ("P2-B", fig_P2B_peak_by_row_tiers),
     ("P2-C", fig_P2C_by_row_force),
