@@ -1,0 +1,19 @@
+{
+  "name": "P2-PRE-R-I",
+  "video": "D:/CLIPS_OCT16_CAM2/P002-PRE-MANUAL-TRACKED/P002_R_PRE_INF-1/P002_R_PRE_INF-1_tracked.mp4",
+  "csv": "D:/CLIPS_OCT16_CAM2/P002-PRE-MANUAL-TRACKED/P002_R_PRE_INF-1/P002_R_PRE_INF-1_squares.csv",
+  "rest_frame": 0,
+  "px_per_cm": null,
+  "fps": 30.0,
+  "start_frame": 0,
+  "end_frame": 590,
+  "n_events": 12,
+  "surface_path": null,
+  "surface_built": false,
+  "surface_f_px": null,
+  "surface_u_c": null,
+  "surface_v_c": null,
+  "surface_L_row_mm": null,
+  "surface_L_col_mm": null,
+  "surface_Z0_mm": null
+}
