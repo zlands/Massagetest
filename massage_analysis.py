@@ -90,13 +90,21 @@ class Trial:
     primary: str = field(default=None, repr=False)   # pulled side, "R"/"L"
 
     def load(self) -> "Trial":
-        """Load the probe + camera files, then calibrate and add disp_cm."""
-        self.force = pd.read_csv(
-            os.path.join(PROBE_DIR, f"{self.probe_stem}_force_cleaned.csv")
-        )
-        self.flock = pd.read_csv(
-            os.path.join(PROBE_DIR, f"{self.probe_stem}_flock_cleaned.csv")
-        )
+        """Load the camera files (always) + probe files (if present), then
+        calibrate and add disp_cm. Trials with no matched probe load speckle
+        only (force/flock stay None) so speckle-only steps still run."""
+        if self.probe_stem:
+            fpath = os.path.join(PROBE_DIR, f"{self.probe_stem}_force_cleaned.csv")
+            lpath = os.path.join(PROBE_DIR, f"{self.probe_stem}_flock_cleaned.csv")
+            if os.path.exists(fpath) and os.path.exists(lpath):
+                self.force = pd.read_csv(fpath)
+                self.flock = pd.read_csv(lpath)
+            else:
+                print(f"  [warn] {self.label}: probe files for stem "
+                      f"'{self.probe_stem}' not found — loading speckle only")
+        else:
+            print(f"  [warn] {self.label}: no probe trial matched — "
+                  "loading speckle only")
         self.speckle = pd.read_csv(
             os.path.join(SPECKLE_DIR, f"{self.speckle_stem}_raw.csv")
         )
