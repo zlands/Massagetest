@@ -1,0 +1,19 @@
+{
+  "name": "P06-R-I-PRE-DEVICE",
+  "video": "C:/Users/Zack Landsman/OneDrive - University of Virginia/Zack-Greg/ZackMassageAnalysis/Tracked Videos/P06-CROPPED_Tracked/P06-PRE-DEVICE-R-i-1/P06-PRE-DEVICE-R-i-1_tracked.mp4",
+  "csv": "C:/Users/Zack Landsman/OneDrive - University of Virginia/Zack-Greg/ZackMassageAnalysis/Tracked Videos/P06-CROPPED_Tracked/P06-PRE-DEVICE-R-i-1/P06-PRE-DEVICE-R-i-1_squares.csv",
+  "rest_frame": 77,
+  "px_per_cm": null,
+  "fps": 30.0,
+  "start_frame": 0,
+  "end_frame": 579,
+  "n_events": 12,
+  "surface_path": null,
+  "surface_built": false,
+  "surface_f_px": null,
+  "surface_u_c": null,
+  "surface_v_c": null,
+  "surface_L_row_mm": null,
+  "surface_L_col_mm": null,
+  "surface_Z0_mm": null
+}
