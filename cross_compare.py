@@ -38,6 +38,7 @@ import matplotlib
 matplotlib.use("Agg")
 import matplotlib.pyplot as plt
 import matplotlib.lines as mlines
+import matplotlib.patches as mpatches
 
 import massage_analysis as ma
 import catalog as cat
@@ -520,6 +521,216 @@ def fig_fn2_L_manual_device(name="CX_FN2_L_manual_vs_device.png"):
                                 "CX-FN2  In-pull speckle movement — Left: manual vs device")
 
 
+# --------------------------------------------------------------------------- #
+# CX-STY / CX-KIN — delivery-style & kinematics comparison (speckle-only)       #
+# --------------------------------------------------------------------------- #
+#
+# Addresses: is the manual delivery the SAME STYLE as the device (only deeper),
+# or a DIFFERENT mechanism (e.g. slow viscoelastic creep over a long hold)?
+# Everything below comes from the shared-row (6–9) mean displacement trace
+# D(t), so device and manual are characterised identically with no force needed.
+
+def rows_trace_t(trial, rows=SHARED_ROWS):
+    """Per-pull real-time trace: (pull, t_rel_s, disp_cm), t=0 at contact_start."""
+    ids = _rows_ids(trial, rows)
+    ppc = trial.cal[trial.primary].px_per_cm
+    ev = trial.events.pivot(index="pull", columns="type", values="frame")
+    ft = trial.speckle.drop_duplicates("frame").set_index("frame")["t_sec"]
+    out = []
+    for p in ev.index:
+        cs, ce = int(ev.loc[p, "contact_start"]), int(ev.loc[p, "contact_end"])
+        seg = trial.speckle[(trial.speckle.frame >= cs) & (trial.speckle.frame <= ce)
+                            & (trial.speckle.square_id.isin(ids))]
+        g = seg.groupby("frame")["disp_px"].mean() / ppc
+        if len(g) < 3:
+            continue
+        t = ft.reindex(g.index).to_numpy()
+        out.append((int(p), t - t.min(), g.to_numpy()))
+    return out
+
+
+def pull_landmarks(t, d):
+    """Kinematic landmarks of one pull's displacement trace."""
+    pk = float(d.max())
+    if pk <= 0:
+        return None
+    lo, hi = 0.1 * pk, 0.9 * pk
+    rising = np.where(d >= lo)[0]
+    hi_idx = np.where(d >= hi)[0]
+    if len(rising) < 2 or len(hi_idx) < 1:
+        return None
+    t0, tend = t[rising[0]], t[rising[-1]]
+    ramp_on = t[hi_idx[0]] - t0
+    ramp_off = tend - t[hi_idx[-1]]
+    hold = d[hi_idx]
+    return dict(
+        peak_cm=pk,
+        total_s=tend - t0,
+        ramp_on_s=ramp_on,
+        time_to_peak_s=t[int(np.argmax(d))] - t0,
+        hold_s=t[hi_idx[-1]] - t[hi_idx[0]],
+        ramp_off_s=ramp_off,
+        ramp_rate_cms=(hi - lo) / ramp_on if ramp_on > 0 else np.nan,
+        rampoff_rate_cms=(hi - lo) / ramp_off if ramp_off > 0 else np.nan,
+        hold_cv_pct=100 * hold.std() / hold.mean() if hold.mean() else np.nan,
+        hold_drift_pct=(d[hi_idx[-1]] - d[hi_idx[0]]) / pk * 100,
+        auc_cms=float(np.trapezoid(d, t)),
+    )
+
+
+def _norm_shape(t, d, n=60):
+    """Amplitude- and time-normalised shape D/Dpk vs t/total on a common grid."""
+    pk = d.max()
+    lo = 0.1 * pk
+    rising = np.where(d >= lo)[0]
+    if len(rising) < 2 or pk <= 0:
+        return None
+    seg = slice(rising[0], rising[-1] + 1)
+    ts, ds = t[seg], d[seg]
+    tn = (ts - ts.min()) / (ts.max() - ts.min())
+    grid = np.linspace(0, 1, n)
+    return grid, np.interp(grid, tn, ds / pk)
+
+
+KIN_METRICS = [
+    ("peak_cm", "peak disp (cm)", "magnitude"),
+    ("auc_cms", "AUC dose (cm·s)", "magnitude"),
+    ("total_s", "total duration (s)", "timing"),
+    ("ramp_on_s", "ramp-on (s)", "timing"),
+    ("time_to_peak_s", "time to peak (s)", "timing"),
+    ("hold_s", "hold duration (s)", "timing"),
+    ("ramp_off_s", "ramp-off (s)", "timing"),
+    ("ramp_rate_cms", "ramp-on rate (cm/s)", "rate"),
+    ("rampoff_rate_cms", "ramp-off rate (cm/s)", "rate"),
+    ("hold_cv_pct", "hold CV (%) ↓steadier", "hold"),
+    ("hold_drift_pct", "hold drift (%) creep", "hold"),
+]
+CAT_COLOR = {"magnitude": "#8e44ad", "timing": "#2471a3", "rate": "#117a65",
+             "hold": "#c0392b", "transmission": "#d68910"}
+
+
+def style_table() -> pd.DataFrame:
+    """Per side × set mean kinematics (+ transmission), with R/L and %-diff."""
+    dt, mt = device_trials(), manual_trials()
+    rows = []
+    for setname, trials in (("device", dt), ("manual", mt)):
+        for role in ("R", "L"):
+            if role not in trials:
+                continue
+            lm = pd.DataFrame([r for r in (pull_landmarks(t, d)
+                                           for _, t, d in rows_trace_t(trials[role])) if r])
+            rec = dict(set=setname, side=role, n_pulls=len(lm))
+            for key, _, _ in KIN_METRICS:
+                rec[key] = float(lm[key].mean()) if len(lm) else np.nan
+            sm = so.speckle_metrics(trials[role])
+            rec["lam_mm"] = sm["transmission λ (mm)"]
+            rec["near_far"] = sm["near:far ratio"]
+            rows.append(rec)
+    return pd.DataFrame(rows)
+
+
+def fig_style_profiles(name="CX_STY_style_profiles.png"):
+    dt, mt = device_trials(), manual_trials()
+    sides = [r for r in ("R", "L") if r in dt and r in mt]
+    fig, axes = plt.subplots(len(sides), 2, figsize=(14, 5.4 * len(sides)),
+                             squeeze=False)
+    for i, role in enumerate(sides):
+        axT, axN = axes[i, 0], axes[i, 1]
+        shape_curves = {}
+        for setname, trials in (("device", dt), ("manual", mt)):
+            st = SET_STYLE[setname]
+            # real-time overlay, aligned at 10%-peak onset
+            allt = []
+            for _, t, d in rows_trace_t(trials[role]):
+                pk = d.max(); rising = np.where(d >= 0.1 * pk)[0]
+                if len(rising) < 2:
+                    continue
+                t_al = t - t[rising[0]]
+                axT.plot(t_al, d, color=st["color"], ls=st["ls"], lw=1, alpha=0.4)
+                allt.append((t_al, d))
+                ns = _norm_shape(t, d)
+                if ns is not None:
+                    shape_curves.setdefault(setname, []).append(ns[1])
+            # binned mean
+            if allt:
+                tcat = np.concatenate([a[0] for a in allt])
+                dcat = np.concatenate([a[1] for a in allt])
+                bins = np.linspace(tcat.min(), tcat.max(), 26)
+                idx = np.digitize(tcat, bins)
+                mu = [dcat[idx == b].mean() for b in range(1, len(bins))]
+                ctr = 0.5 * (bins[:-1] + bins[1:])
+                axT.plot(ctr, mu, color=st["color"], lw=3, marker=st["marker"],
+                         ms=4, label=f"{setname} (mean)")
+        axT.axvline(0, color="#999", lw=0.8, ls=":")
+        axT.set_title(f"Side {role}: displacement vs time (aligned at onset)",
+                      fontweight="bold")
+        axT.set_xlabel("time from ramp onset (s)"); axT.set_ylabel("mean disp (cm)")
+        axT.grid(alpha=0.2); axT.legend(fontsize=9)
+
+        # normalised-shape overlay + shape RMSE
+        grid = np.linspace(0, 1, 60)
+        means = {}
+        for setname in ("device", "manual"):
+            if setname in shape_curves:
+                m = np.mean(shape_curves[setname], axis=0)
+                means[setname] = m
+                st = SET_STYLE[setname]
+                sd = np.std(shape_curves[setname], axis=0)
+                axN.plot(grid, m, color=st["color"], ls=st["ls"], lw=2.5,
+                         marker=st["marker"], ms=3, label=f"{setname}")
+                axN.fill_between(grid, m - sd, m + sd, color=st["color"], alpha=0.12)
+        if "device" in means and "manual" in means:
+            rmse = float(np.sqrt(np.mean((means["device"] - means["manual"]) ** 2)))
+            axN.text(0.03, 0.05, f"shape RMSE = {rmse:.3f}\n(0 = identical style)",
+                     transform=axN.transAxes, fontsize=9, va="bottom",
+                     bbox=dict(boxstyle="round", fc="#f5f7fa", ec="#bbb"))
+        axN.set_title(f"Side {role}: NORMALISED shape (D/peak vs t/total)",
+                      fontweight="bold")
+        axN.set_xlabel("normalised time"); axN.set_ylabel("D / peak")
+        axN.grid(alpha=0.2); axN.legend(fontsize=9)
+    fig.suptitle("CX-STY  Delivery style — device vs manual (shared rows 6–9)\n"
+                 "left: real-time profile · right: shape after removing magnitude",
+                 fontsize=13, fontweight="bold")
+    fig.tight_layout(rect=(0, 0, 1, 0.95))
+    return _save(fig, name)
+
+
+def fig_kinematics(name="CX_KIN_kinematics.png"):
+    tb = style_table().set_index(["set", "side"])
+    sides = [r for r in ("R", "L") if ("device", r) in tb.index
+             and ("manual", r) in tb.index]
+    metrics = KIN_METRICS + [("lam_mm", "transmission λ (mm)", "transmission"),
+                             ("near_far", "near:far ratio", "transmission")]
+    fig, axes = plt.subplots(1, len(sides), figsize=(8.5 * len(sides), 8),
+                             squeeze=False, sharey=True)
+    for ax, role in zip(axes[0], sides):
+        dev = tb.loc[("device", role)]; man = tb.loc[("manual", role)]
+        pct = [( (man[k] - dev[k]) / (0.5 * (abs(man[k]) + abs(dev[k]))) * 100
+                 if (abs(man[k]) + abs(dev[k])) > 0 else np.nan) for k, _, _ in metrics]
+        y = np.arange(len(metrics))[::-1]
+        colors = [CAT_COLOR[c] for _, _, c in metrics]
+        ax.barh(y, pct, color=colors, alpha=0.85)
+        for yi, (k, lab, _), v in zip(y, metrics, pct):
+            ax.text(v + (2 if v >= 0 else -2), yi,
+                    f"{v:+.0f}%  (d {dev[k]:.2f} / m {man[k]:.2f})",
+                    va="center", ha="left" if v >= 0 else "right", fontsize=7.5)
+        ax.set_yticks(y); ax.set_yticklabels([lab for _, lab, _ in metrics], fontsize=9)
+        ax.axvline(0, color="#333", lw=1)
+        lim = np.nanmax(np.abs(pct)) * 1.9
+        ax.set_xlim(-lim, lim)
+        ax.set_xlabel("manual vs device  %-diff   (m−d)/mean×100")
+        ax.set_title(f"Side {role}", fontweight="bold")
+        ax.grid(alpha=0.2, axis="x")
+    handles = [mpatches.Patch(color=CAT_COLOR[c], label=c) for c in
+               ("magnitude", "timing", "rate", "hold", "transmission")]
+    axes[0][-1].legend(handles=handles, fontsize=8, loc="lower right")
+    fig.suptitle("CX-KIN  Delivery kinematics — manual vs device, per side\n"
+                 "magnitude differs ~2×; hold steadiness & drift (creep) are the tell",
+                 fontsize=13, fontweight="bold")
+    fig.tight_layout(rect=(0, 0, 1, 0.94))
+    return _save(fig, name)
+
+
 def fit_table() -> pd.DataFrame:
     dt = device_trials()
     rows = []
@@ -543,6 +754,8 @@ BUILDERS = [
     ("CX-FN2-RL", fig_fn2_manual_RL),
     ("CX-FN2-R", fig_fn2_R_manual_device),
     ("CX-FN2-L", fig_fn2_L_manual_device),
+    ("CX-STY", fig_style_profiles),
+    ("CX-KIN", fig_kinematics),
 ]
 
 
