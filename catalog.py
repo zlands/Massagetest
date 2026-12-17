@@ -193,7 +193,11 @@ def sample_at_force(trial: ma.Trial, level):
                 dy_cm=abs(r.dy_px) / ppc if ppc else np.nan,
                 tip_cm=tip_cm,
             ))
-    return pd.DataFrame(rows)
+    # Always return the full column schema, so an empty result (e.g. a force
+    # level no pull reaches) still supports d.tier / d.primary filtering.
+    cols = ["pull", "square_id", "side", "tier", "row", "primary", "F", "frame",
+            "disp_px", "dy_px", "disp_cm", "dy_cm", "tip_cm"]
+    return pd.DataFrame(rows, columns=cols)
 
 
 def peak_disp(trial: ma.Trial) -> pd.DataFrame:
@@ -1320,12 +1324,16 @@ def fig_P2Y_baseline(name="P02-Y_baseline_relative.png",
     for t, rlab in trials:
         base = {p: _baseline_force(t, p) for p in (1, 2, 3)}
         for lv in sweep:
-            d = sample_at_force(t, lv); d = d[(d.tier == 1) & d.primary]
+            d = sample_at_force(t, lv)
+            if d.empty:
+                continue                      # this trial never reaches level lv
+            d = d[(d.tier == 1) & d.primary]
             for r in d.itertuples():
                 recs.append(dict(side=rlab, pull=r.pull, square_id=r.square_id,
                                  F=r.F, F_baseline=base[r.pull],
                                  dF=r.F - base[r.pull], dy_cm=r.dy_cm))
-    tab = pd.DataFrame(recs)
+    tab = pd.DataFrame(recs, columns=["side", "pull", "square_id", "F",
+                                      "F_baseline", "dF", "dy_cm"])
     tab.to_csv(os.path.join(CAT_DIR if os.path.isdir(CAT_DIR) else ma.ROOT, csv),
                index=False)
     os.makedirs(CAT_DIR, exist_ok=True)
@@ -1357,14 +1365,24 @@ def fig_P2Y_baseline(name="P02-Y_baseline_relative.png",
     for rlab in ("R", "L"):
         for lab, coln, val in specs:
             sub = tab[tab.side == rlab]
+            if sub.empty:
+                continue
             idx = (sub[coln] - val).abs().groupby([sub.square_id, sub.pull]).idxmin()
             near = sub.loc[idx.values]
-            data.append(near["dy_cm"].to_numpy()); labels.append(f"{rlab}\n{lab}")
+            arr = near["dy_cm"].to_numpy()
+            if not len(arr):
+                continue
+            data.append(arr); labels.append(f"{rlab}\n{lab}")
             colors.append(SIDE_COLOR[rlab])
-    bp = axb.boxplot(data, patch_artist=True)
-    for patch, c in zip(bp["boxes"], colors):
-        patch.set_facecolor(c); patch.set_alpha(0.55)
-    axb.set_xticklabels(labels); axb.set_ylabel("tier1 |Δy| (cm)")
+    if data:
+        bp = axb.boxplot(data, patch_artist=True)
+        for patch, c in zip(bp["boxes"], colors):
+            patch.set_facecolor(c); patch.set_alpha(0.55)
+        axb.set_xticklabels(labels)
+    else:
+        axb.text(0.5, 0.5, "no force-sampled tier-1 data", ha="center",
+                 va="center", transform=axb.transAxes, color="#888")
+    axb.set_ylabel("tier1 |Δy| (cm)")
     axb.set_title("ΔF-relative vs absolute-F (pooled tier-1)", fontweight="bold")
     axb.grid(alpha=0.2, axis="y")
     fig.suptitle("P2-Y  Baseline-force-relative (ΔF) measurement — P02",
