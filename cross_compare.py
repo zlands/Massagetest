@@ -75,16 +75,42 @@ def _save(fig, name):
 
 
 def device_trials() -> dict:
-    """{'R': trial, 'L': trial} from the instrumented set (with force)."""
-    out = {}
-    for role in ("R", "L"):
-        t = cat._load(role)
-        out[role] = t
-    return out
+    """{'R': probe R (primary, R_pre), 'L': probe L} from the instrumented set.
+
+    NB 'R' here is the PROBE PRIMARY (R_pre), not the retest — use
+    device_retest() for the retest.
+    """
+    return {"R": cat._load("R_pre"), "L": cat._load("L")}
+
+
+def device_retest():
+    """Probe R retest trial if the dataset has one, else None."""
+    return cat._load("R") if ma.retest_present() else None
+
+
+def has_retest() -> bool:
+    return ma.retest_present()
 
 
 def manual_trials() -> dict:
     return {r: t for r, l, t in so._loaded()}
+
+
+# Styles for the right-side multi-trial comparisons.
+R_SERIES_STYLE = {
+    "manual R": dict(color="#b9770e", marker="s", ls="--"),
+    "probe R": dict(color="#117a65", marker="o", ls="-"),
+    "probe R retest": dict(color="#6c3483", marker="^", ls=":"),
+}
+
+
+def r_series():
+    """Ordered [(label, trial)] for the right side: manual, probe, (+retest)."""
+    s = [("manual R", manual_trials()["R"]), ("probe R", device_trials()["R"])]
+    rt = device_retest()
+    if rt is not None:
+        s.append(("probe R retest", rt))
+    return s
 
 
 # --------------------------------------------------------------------------- #
@@ -341,15 +367,38 @@ def fig_traces_compare(name="CX_TRC_traces.png"):
     return _save(fig, name)
 
 
+def force_right_trial():
+    """The probe right trial whose force↔displacement sync fits best (R_pre vs
+    retest), so the force law is calibrated on the cleaner delivery. Returns
+    (role_label, trial, r2)."""
+    cands = [("probe R", device_trials()["R"])]
+    rt = device_retest()
+    if rt is not None:
+        cands.append(("probe R retest", rt))
+    best = None
+    for lab, t in cands:
+        try:
+            r2 = fit_disp_force(device_disp_force(t))["r2_lin"]
+        except Exception:
+            r2 = -np.inf
+        if best is None or r2 > best[2]:
+            best = (lab, t, float(r2))
+    return best
+
+
 def fig_force_estimate(name="CX_FIT_force_estimate.png"):
     dt, mt = device_trials(), manual_trials()
     sides = [r for r in ("R", "L") if r in dt and r in mt]
+    # force law per side: R from the best-synced right trial, L from L
+    rlab, rtrial, rr2 = force_right_trial()
+    law = {"R": (rtrial, rlab), "L": (dt["L"], "probe L")}
     fig = plt.figure(figsize=(7 * len(sides), 12))
     gs = fig.add_gridspec(3, len(sides), hspace=0.42, wspace=0.26,
                           height_ratios=[1.1, 1.0, 0.85])
     summary = {}
     for j, role in enumerate(sides):
-        dtrial, mtrial = dt[role], mt[role]
+        dtrial, dlab = law[role]
+        mtrial = mt[role]
         dfd = device_disp_force(dtrial)
         fit = fit_disp_force(dfd)
         anch = force_anchors(dtrial)
@@ -380,7 +429,8 @@ def fig_force_estimate(name="CX_FIT_force_estimate.png"):
             for _, r in anch.iterrows():
                 ax.annotate(r["level"], (r["disp_cm"], r["F_N"]), fontsize=8,
                             xytext=(4, 4), textcoords="offset points")
-        ax.set_title(f"Side {role}: device speckle→force law (rows {SHARED_ROWS[0]}–{SHARED_ROWS[-1]})",
+        ax.set_title(f"Side {role}: {dlab} speckle→force law "
+                     f"(rows {SHARED_ROWS[0]}–{SHARED_ROWS[-1]})",
                      fontweight="bold", fontsize=10)
         ax.set_xlabel("mean shared-row disp Δ (cm)"); ax.set_ylabel("force F (N)")
         ax.grid(alpha=0.2); ax.legend(fontsize=7.5, loc="upper left")
@@ -517,8 +567,44 @@ def fig_fn2_R_manual_device(name="CX_FN2_R_manual_vs_device.png"):
 
 def fig_fn2_L_manual_device(name="CX_FN2_L_manual_vs_device.png"):
     mt, dt = manual_trials(), device_trials()
-    return fig_snapshot_compare("manual L", mt["L"], "device L", dt["L"], name,
-                                "CX-FN2  In-pull speckle movement — Left: manual vs device")
+    return fig_snapshot_compare("manual L", mt["L"], "probe L", dt["L"], name,
+                                "CX-FN2  In-pull speckle movement — Left: manual vs probe")
+
+
+def fig_snapshot_multi(series, name, title):
+    """N rows (one per trial) × 3 pulls of rest->peak snapshots."""
+    pulls = [1, 2, 3]
+    n = len(series)
+    fig, axes = plt.subplots(n, 3, figsize=(16, 4.4 * n), squeeze=False)
+    for r, (lab, t) in enumerate(series):
+        xl, yl = _trial_lims(t)
+        for c, pull in enumerate(pulls):
+            ax = axes[r, c]
+            _snapshot_cell(ax, t, pull, xl, yl)
+            if r == 0:
+                ax.set_title(f"pull {pull}", fontweight="bold")
+            if c == 0:
+                ax.set_ylabel(f"{lab}\n(side {t.primary})", fontweight="bold",
+                              fontsize=10)
+            ax.set_xlabel("cx (px)" if r == n - 1 else "")
+    leg = [mlines.Line2D([], [], marker="o", ls="", mfc="none", mec="#bbb", label="rest"),
+           mlines.Line2D([], [], marker="o", ls="", mfc="#444", mec="#333",
+                         label="peak movement (primary)"),
+           mlines.Line2D([], [], marker="o", ls="", mfc="#9aa0a6", mec="#333",
+                         label="non-stim / other side"),
+           mlines.Line2D([], [], marker="*", ls="", mfc="#111", mec="#111", ms=12,
+                         label="thumb (begin)")]
+    axes[0, 2].legend(handles=leg, loc="lower right", fontsize=7.5)
+    fig.suptitle(title, fontsize=13, fontweight="bold")
+    fig.tight_layout(rect=(0, 0, 1, 0.97))
+    return _save(fig, name)
+
+
+def fig_fn2_R_all(name="CX_FN2_R_manual_vs_probe_all.png"):
+    s = r_series()
+    extra = " (+retest)" if len(s) > 2 else ""
+    return fig_snapshot_multi(s, name,
+                              f"CX-FN2  In-pull speckle movement — Right: manual vs probe{extra}")
 
 
 # --------------------------------------------------------------------------- #
@@ -731,14 +817,206 @@ def fig_kinematics(name="CX_KIN_kinematics.png"):
     return _save(fig, name)
 
 
-def fit_table() -> pd.DataFrame:
-    dt = device_trials()
+def fig_style_multi(side_label, series, name, title):
+    """Real-time + normalised-shape overlay for N trials of one side."""
+    fig, (axT, axN) = plt.subplots(1, 2, figsize=(15, 5.6))
+    shapes = {}
+    for lab, t in series:
+        st = R_SERIES_STYLE.get(lab, dict(color="#555", marker="o", ls="-"))
+        allt = []
+        for _, tt, d in rows_trace_t(t):
+            pk = d.max(); rising = np.where(d >= 0.1 * pk)[0]
+            if len(rising) < 2:
+                continue
+            t_al = tt - tt[rising[0]]
+            axT.plot(t_al, d, color=st["color"], ls=st["ls"], lw=1, alpha=0.35)
+            allt.append((t_al, d))
+            ns = _norm_shape(tt, d)
+            if ns is not None:
+                shapes.setdefault(lab, []).append(ns[1])
+        if allt:
+            tcat = np.concatenate([a[0] for a in allt])
+            dcat = np.concatenate([a[1] for a in allt])
+            bins = np.linspace(tcat.min(), tcat.max(), 26)
+            idx = np.digitize(tcat, bins)
+            mu = [dcat[idx == b].mean() for b in range(1, len(bins))]
+            ctr = 0.5 * (bins[:-1] + bins[1:])
+            axT.plot(ctr, mu, color=st["color"], lw=3, marker=st["marker"], ms=4,
+                     label=f"{lab} (mean)")
+    axT.axvline(0, color="#999", lw=0.8, ls=":")
+    axT.set_title(f"{side_label}: displacement vs time (aligned at onset)",
+                  fontweight="bold")
+    axT.set_xlabel("time from ramp onset (s)"); axT.set_ylabel("mean disp (cm)")
+    axT.grid(alpha=0.2); axT.legend(fontsize=9)
+
+    grid = np.linspace(0, 1, 60)
+    means = {}
+    for lab, t in series:
+        if lab in shapes:
+            m = np.mean(shapes[lab], axis=0); means[lab] = m
+            st = R_SERIES_STYLE.get(lab, dict(color="#555", marker="o", ls="-"))
+            axN.plot(grid, m, color=st["color"], ls=st["ls"], lw=2.5,
+                     marker=st["marker"], ms=3, label=lab)
+    base = series[0][0]
+    if base in means:
+        notes = []
+        for lab, _ in series[1:]:
+            if lab in means:
+                rmse = float(np.sqrt(np.mean((means[base] - means[lab]) ** 2)))
+                notes.append(f"{base} vs {lab}: RMSE {rmse:.3f}")
+        if notes:
+            axN.text(0.03, 0.05, "\n".join(notes) + "\n(0 = identical style)",
+                     transform=axN.transAxes, fontsize=8.5, va="bottom",
+                     bbox=dict(boxstyle="round", fc="#f5f7fa", ec="#bbb"))
+    axN.set_title(f"{side_label}: NORMALISED shape (D/peak vs t/total)",
+                  fontweight="bold")
+    axN.set_xlabel("normalised time"); axN.set_ylabel("D / peak")
+    axN.grid(alpha=0.2); axN.legend(fontsize=9)
+    fig.suptitle(title, fontsize=13, fontweight="bold")
+    fig.tight_layout(rect=(0, 0, 1, 0.93))
+    return _save(fig, name)
+
+
+def fig_style_R_all(name="CX_STY_R_manual_vs_probe_all.png"):
+    s = r_series()
+    extra = " (+retest)" if len(s) > 2 else ""
+    return fig_style_multi("Right", s, name,
+                           f"CX-STY  Delivery style — Right: manual vs probe{extra} "
+                           "(shared rows 6–9)")
+
+
+# --------------------------------------------------------------------------- #
+# Feature export — one tidy row per trial, for cross-participant analysis       #
+# --------------------------------------------------------------------------- #
+
+def trial_kinematics(trial) -> dict:
+    lm = pd.DataFrame([r for r in (pull_landmarks(t, d)
+                                   for _, t, d in rows_trace_t(trial)) if r])
+    keys = [k for k, _, _ in KIN_METRICS]
+    return {k: (float(lm[k].mean()) if len(lm) else np.nan) for k in keys}
+
+
+def trial_features(trial, setname, side, role, is_retest) -> dict:
+    c = trial.cal[trial.primary]
+    rec = dict(participant=ma.PARTICIPANT, set=setname, side=side, role=role,
+               primary=trial.primary,
+               delivery=("instrument" if setname == "device" else "hand"),
+               is_retest=bool(is_retest), n_pulls=trial.events["pull"].nunique(),
+               px_per_cm=c.px_per_cm, px_per_cm_cv=c.px_per_cm_cv)
+    sm = so.speckle_metrics(trial)
+    rec.update({
+        "peak_dy_overall_cm": sm["peak |Δy| overall"],
+        "peak_dy_tier1_cm": sm["peak |Δy| tier1"],
+        "peak_disp_mag_cm": sm["peak disp magnitude"],
+        "near_row_peak_cm": sm["near-row peak |Δy|"],
+        "far_row_peak_cm": sm["far-row peak |Δy|"],
+        "near_far_ratio": sm["near:far ratio"],
+        "transmission_lam_mm": sm["transmission λ (mm)"],
+        "y_decay_slope": sm["|y-decay slope|"],
+        "nonstim_peak_cm": sm["non-stim peak |Δy|"],
+        "reach_at_peak_mm": sm["reach @peak (mm)"],
+        "thumb_chord_mm": sm["thumb chord (mm)"],
+    })
+    rec.update(trial_kinematics(trial))
+    # device-only force features
+    if setname == "device" and getattr(trial, "force", None) is not None:
+        fm = device_force_metrics(trial)
+        rec.update({"peak_force_N": fm["peak force (N)"],
+                    "probe_tip_disp_cm": fm["probe tip disp (cm)"],
+                    "stiffness_N_per_cm": fm["stiffness (N/cm)"]})
+        try:
+            fit = fit_disp_force(device_disp_force(trial))
+            rec.update({"dispforce_k_N_per_cm": fit["k"],
+                        "dispforce_rmse_N": fit["rmse_lin"],
+                        "dispforce_r2": fit["r2_lin"]})
+        except Exception:
+            pass
+    return rec
+
+
+def features_long_df() -> pd.DataFrame:
+    """One row per trial (device R_pre / R retest / L, manual R / L)."""
     rows = []
-    for role in ("R", "L"):
-        if role not in dt:
+    dt, mt = device_trials(), manual_trials()
+    rows.append(trial_features(dt["R"], "device", "R", "R_pre", False))
+    rows.append(trial_features(dt["L"], "device", "L", "L", False))
+    rt = device_retest()
+    if rt is not None:
+        rows.append(trial_features(rt, "device", "R", "R_retest", True))
+    if "R" in mt:
+        rows.append(trial_features(mt["R"], "manual", "R", "manual_R", False))
+    if "L" in mt:
+        rows.append(trial_features(mt["L"], "manual", "L", "manual_L", False))
+    return pd.DataFrame(rows)
+
+
+# Features carried into the manual-vs-probe comparison table.
+COMPARE_FEATURES = [
+    "px_per_cm", "peak_dy_overall_cm", "peak_dy_tier1_cm", "peak_disp_mag_cm",
+    "near_row_peak_cm", "far_row_peak_cm", "near_far_ratio",
+    "transmission_lam_mm", "y_decay_slope", "nonstim_peak_cm", "reach_at_peak_mm",
+    "thumb_chord_mm", "peak_cm", "auc_cms", "total_s", "ramp_on_s",
+    "time_to_peak_s", "hold_s", "ramp_off_s", "ramp_rate_cms",
+    "rampoff_rate_cms", "hold_cv_pct", "hold_drift_pct",
+]
+
+
+def _pct_diff(a, b):
+    if np.isfinite(a) and np.isfinite(b) and (abs(a) + abs(b)) > 0:
+        return (a - b) / (0.5 * (abs(a) + abs(b))) * 100
+    return np.nan
+
+
+def features_compare_df() -> pd.DataFrame:
+    """Long manual-vs-probe table: one row per (side, feature)."""
+    lf = features_long_df()
+    def pick(setn, side, role=None):
+        q = lf[(lf["set"] == setn) & (lf["side"] == side)]
+        if role is not None:
+            q = q[q["role"] == role]
+        return q.iloc[0] if len(q) else None
+    rows = []
+    for side in ("R", "L"):
+        man = pick("manual", side)
+        probe = pick("device", side, "R_pre" if side == "R" else "L")
+        retest = pick("device", "R", "R_retest") if side == "R" else None
+        if man is None or probe is None:
             continue
-        fit = fit_disp_force(device_disp_force(dt[role]))
-        rows.append(dict(side=role, k_N_per_cm=round(fit["k"], 2),
+        for feat in COMPARE_FEATURES:
+            rows.append(dict(
+                participant=ma.PARTICIPANT, side=side, feature=feat,
+                manual=man.get(feat, np.nan), probe=probe.get(feat, np.nan),
+                probe_retest=(retest.get(feat, np.nan) if retest is not None else np.nan),
+                pct_manual_vs_probe=_pct_diff(man.get(feat, np.nan), probe.get(feat, np.nan)),
+                pct_manual_vs_retest=(_pct_diff(man.get(feat, np.nan), retest.get(feat, np.nan))
+                                      if retest is not None else np.nan),
+            ))
+    return pd.DataFrame(rows)
+
+
+def export_features(outdir=None):
+    """Write <participant>_features_long.csv and _features_compare.csv."""
+    outdir = outdir or CX_DIR
+    os.makedirs(outdir, exist_ok=True)
+    lf, cf = features_long_df(), features_compare_df()
+    pid = ma.PARTICIPANT
+    lp = os.path.join(outdir, f"{pid}_features_long.csv")
+    cp = os.path.join(outdir, f"{pid}_features_compare.csv")
+    lf.to_csv(lp, index=False); cf.to_csv(cp, index=False)
+    return lp, cp, lf, cf
+
+
+def fit_table() -> pd.DataFrame:
+    """Speckle→force law per device right/left trial (incl. retest if present)."""
+    dt = device_trials()
+    trials = [("R_pre", dt["R"]), ("L", dt["L"])]
+    rt = device_retest()
+    if rt is not None:
+        trials.insert(1, ("R_retest", rt))
+    rows = []
+    for role, t in trials:
+        fit = fit_disp_force(device_disp_force(t))
+        rows.append(dict(trial=role, side=t.primary, k_N_per_cm=round(fit["k"], 2),
                          rmse_lin_N=round(fit["rmse_lin"], 2),
                          r2_lin=round(fit["r2_lin"], 3),
                          power_a=round(fit["a"], 2), power_b=round(fit["b"], 2),
@@ -752,9 +1030,10 @@ BUILDERS = [
     ("CX-TRC", fig_traces_compare),
     ("CX-FIT", lambda: fig_force_estimate()[0]),
     ("CX-FN2-RL", fig_fn2_manual_RL),
-    ("CX-FN2-R", fig_fn2_R_manual_device),
+    ("CX-FN2-R", fig_fn2_R_all),
     ("CX-FN2-L", fig_fn2_L_manual_device),
     ("CX-STY", fig_style_profiles),
+    ("CX-STY-R", fig_style_R_all),
     ("CX-KIN", fig_kinematics),
 ]
 
@@ -774,3 +1053,7 @@ if __name__ == "__main__":
             traceback.print_exc()
     print("\nspeckle→force fits:")
     print(fit_table().to_string(index=False))
+    print(f"\nretest detected: {has_retest()}")
+    lp, cp, lf, cf = export_features()
+    print("wrote", os.path.basename(lp), f"({len(lf)} rows,", f"{lf.shape[1]} cols)")
+    print("wrote", os.path.basename(cp), f"({len(cf)} rows)")
