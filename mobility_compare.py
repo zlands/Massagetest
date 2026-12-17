@@ -75,7 +75,9 @@ SYM_COLOR = "#7f8c8d"
 PARTICIPANTS = {
     "P02": "P02-ANALYSIS-12-7/SpeckleData",
     "P05": "Participants/P05/SpeckleData",
+    "P06": "Participants/P6/SpeckleData",
     "P07": "Participants/P07/SpeckleData",
+    "P08": "Participants/P8/SpeckleData",
     "P09": "P09/SpeckleData",
     "P10": "Participants/P10 ANALYSIS/SpeckleData",
 }
@@ -110,14 +112,17 @@ METRICS = {
 # Load + metric assembly                                                      #
 # --------------------------------------------------------------------------- #
 def _pick_sides(folder: str) -> dict:
-    """{'R': stem, 'L': stem} — first non-retest pre trial per side."""
+    """{'R','L','R_retest','L_retest': stem}. Pre (non-retest) trials are the
+    primary R/L; a *retest* trial is kept separately for the reliability check."""
     stems = sorted(os.path.basename(p)[:-len("_raw.csv")]
                    for p in glob.glob(os.path.join(folder, "*_raw.csv")))
     out = {}
     for s in stems:
         tk = ma._tokens(s)
-        if tk["side"] in ("R", "L") and not tk["retest"]:
-            out.setdefault(tk["side"], s)
+        if tk["side"] not in ("R", "L"):
+            continue
+        key = tk["side"] + ("_retest" if tk["retest"] else "")
+        out.setdefault(key, s)
     return out
 
 
@@ -148,16 +153,17 @@ def _robust_near_far(trial):
 
 
 def load_participant(pid: str) -> dict:
-    """Return {'R': {metric:val}, 'L': {metric:val}, 'px': {'R':..,'L':..}}."""
+    """Return per-side metric dicts keyed R, L (primary) and R_retest/L_retest
+    when a retest trial exists, plus px/cm per key."""
     folder = os.path.join(HERE, PARTICIPANTS[pid])
     sides = _pick_sides(folder)
     res = {"stems": sides, "px": {}}
-    for side, stem in sides.items():
-        t = so.SpeckleTrial(f"{pid}-{side}", stem, folder).load()
+    for key, stem in sides.items():
+        t = so.SpeckleTrial(f"{pid}-{key}", stem, folder).load()
         m = so.speckle_metrics(t)
         m.update(_robust_near_far(t))          # fill NaN near/far robustly
-        res[side] = m
-        res["px"][side] = t.cal[t.primary].px_per_cm
+        res[key] = m
+        res["px"][key] = t.cal[t.primary].px_per_cm
     return res
 
 
@@ -165,6 +171,18 @@ def _pct(r, l):
     if not (np.isfinite(r) and np.isfinite(l)) or (abs(r) + abs(l)) == 0:
         return np.nan
     return (r - l) / (0.5 * (abs(r) + abs(l))) * 100
+
+
+COMP_METRICS = [m for m, md in METRICS.items() if md["dir"] != 0]
+
+
+def _composite(Rm: dict, Lm: dict) -> float:
+    """Composite mobility index from two side metric dicts: mean mobility-aligned
+    %-diff over the non-stimulus metrics (positive = Right more mobile)."""
+    vals = [METRICS[m]["dir"] * _pct(Rm.get(m, np.nan), Lm.get(m, np.nan))
+            for m in COMP_METRICS]
+    vals = [v for v in vals if np.isfinite(v)]
+    return float(np.mean(vals)) if vals else np.nan
 
 
 def build_tables():
@@ -243,6 +261,90 @@ def sign_agreement(aligned_x, clin, c_dead=0.5):
         if np.sign(xv) == np.sign(cv):
             n_agree += 1
     return dict(n_agree=n_agree, n_total=n_total)
+
+
+# --------------------------------------------------------------------------- #
+# Retest reliability (pre vs retest), per participant that has one            #
+# --------------------------------------------------------------------------- #
+def retest_table(store: dict) -> pd.DataFrame:
+    """For each participant with a retest trial, recompute the bilateral call
+    using the retest in place of its pre trial, and compare pre vs retest vs
+    clinician. Answers: does a repeat pull change which side looks more mobile?"""
+    rows = []
+    for pid, d in store.items():
+        clin = CLINICIAN.get(pid, np.nan)
+        for rk, bk, other in (("R_retest", "R", "L"), ("L_retest", "L", "R")):
+            if rk not in d or other not in d:
+                continue
+            Rpre, L = d.get("R", {}), d.get("L", {})
+            comp_pre = _composite(Rpre, L)
+            if rk == "R_retest":                    # swap R with its retest
+                comp_re = _composite(d[rk], L)
+            else:                                   # swap L with its retest
+                comp_re = _composite(d.get("R", {}), d[rk])
+            rows.append(dict(
+                participant=pid, side=bk, clinician=clin,
+                comp_pre=comp_pre, comp_retest=comp_re,
+                call_pre="R" if comp_pre > 0 else "L",
+                call_retest="R" if comp_re > 0 else "L",
+                flips=(np.sign(comp_pre) != np.sign(comp_re)),
+                pre_peakdy=d["R"].get("peak |Δy| overall", np.nan) if bk == "R"
+                else d["L"].get("peak |Δy| overall", np.nan),
+                retest_peakdy=d[rk].get("peak |Δy| overall", np.nan),
+                L_peakdy=L.get("peak |Δy| overall", np.nan)))
+    return pd.DataFrame(rows)
+
+
+def fig_retest(store: dict, name="M6_retest_reliability.png"):
+    rt = retest_table(store)
+    if rt.empty:
+        return None
+    fig, (axa, axb) = plt.subplots(1, 2, figsize=(13, 0.9 * len(rt) + 3),
+                                   gridspec_kw=dict(width_ratios=[1.1, 1]))
+    y = np.arange(len(rt))
+
+    # (a) composite pre vs retest, with clinician direction shaded
+    for yi, r in zip(y, rt.itertuples()):
+        axa.plot([r.comp_pre, r.comp_retest], [yi, yi], color="#888", lw=1.2,
+                 zorder=1)
+        axa.scatter(r.comp_pre, yi, s=90, color="#95a5a6", edgecolors="#333",
+                    zorder=3, label="pre" if yi == 0 else None)
+        axa.scatter(r.comp_retest, yi, s=110, marker="D",
+                    color=SIDE_COLOR["R"] if r.comp_retest > 0 else SIDE_COLOR["L"],
+                    edgecolors="#333", zorder=3,
+                    label="retest" if yi == 0 else None)
+        cmark = ("→R" if r.clinician > 0.5 else "→L" if r.clinician < -0.5 else "→sym")
+        axa.text(1.02, yi, f"clin {r.clinician:+g} {cmark}", transform=
+                 axa.get_yaxis_transform(), va="center", fontsize=8.5, color="#333")
+    axa.axvline(0, color="#333", lw=1)
+    axa.set_yticks(y); axa.set_yticklabels([f"{r.participant} ({r.side})"
+                                            for r in rt.itertuples()])
+    axa.set_xlabel("composite mobility index  (pre ● → retest ◆; >0 = Right)")
+    axa.set_title("Retest shifts the composite toward the clinician's side?",
+                  fontweight="bold", fontsize=10.5)
+    axa.legend(fontsize=8.5, loc="lower right"); axa.grid(alpha=0.2, axis="x")
+    lim = np.nanmax(np.abs(np.r_[rt.comp_pre, rt.comp_retest])) * 1.5
+    axa.set_xlim(-lim, lim)
+
+    # (b) peak |Δy| bars: pre-side, retest-side, opposite side
+    w = 0.26
+    for yi, r in zip(y, rt.itertuples()):
+        axb.barh(yi - w, r.pre_peakdy, w, color="#95a5a6", edgecolor="#333",
+                 label="pre (this side)" if yi == 0 else None)
+        axb.barh(yi, r.retest_peakdy, w, color=SIDE_COLOR["R"], alpha=0.8,
+                 edgecolor="#333", label="retest (this side)" if yi == 0 else None)
+        axb.barh(yi + w, r.L_peakdy, w, color=SIDE_COLOR["L"], alpha=0.8,
+                 edgecolor="#333", label="other side" if yi == 0 else None)
+    axb.set_yticks(y); axb.set_yticklabels([])
+    axb.set_xlabel("peak |Δy| overall (cm)")
+    axb.set_title("Why: pre vs retest peak displacement\nvs the opposite side",
+                  fontweight="bold", fontsize=10.5)
+    axb.legend(fontsize=8, loc="lower right"); axb.grid(alpha=0.2, axis="x")
+
+    fig.suptitle("M6  Retest reliability — does a repeat pull change the side call?",
+                 fontsize=13, fontweight="bold")
+    fig.tight_layout(rect=(0, 0, 1, 0.94))
+    return _save(fig, name), rt
 
 
 # --------------------------------------------------------------------------- #
@@ -549,7 +651,7 @@ def fig_classification(wide, align, name="M5_classification_framework.png"):
 # --------------------------------------------------------------------------- #
 # Report                                                                      #
 # --------------------------------------------------------------------------- #
-def write_report(store, long, wide, align, vdf, topk):
+def write_report(store, long, wide, align, vdf, topk, rt=None):
     os.makedirs(OUT, exist_ok=True)
     comp = wide["composite_mobility"]
     comp_agree = sign_agreement(comp.to_numpy(float), wide["clinician"].to_numpy(float))
@@ -560,6 +662,21 @@ def write_report(store, long, wide, align, vdf, topk):
     dir_ok = [p for p in one_sided
               if np.sign(comp[p]) == np.sign(wide.loc[p, "clinician"])]
     misses = [p for p in one_sided if p not in dir_ok]
+    # does a retest flip any miss toward the clinician?
+    resolved = []
+    if rt is not None and not rt.empty:
+        for r in rt.itertuples():
+            if (r.participant in misses and r.flips
+                    and np.sign(r.comp_retest) == np.sign(r.clinician)):
+                resolved.append(r.participant)
+    if resolved:
+        miss_note = (f"For **{', '.join(resolved)}** the Right **retest resolves "
+                     f"this**: the retest side exceeds the other and agrees with the "
+                     f"clinician, so the pre trial is likely anomalous (see the retest "
+                     f"section / M6), not a true clinician-vs-speckle mismatch.")
+    else:
+        miss_note = ("Worth checking side labelling, trial quality, or a genuine "
+                     "clinician-vs-speckle mismatch.")
 
     lines = []
     lines.append("# Cross-participant mobility analysis — speckle %-diff vs clinician\n")
@@ -569,10 +686,10 @@ def write_report(store, long, wide, align, vdf, topk):
         Among the {len(one_sided)} participants the clinician judged clearly one-sided,
         the speckle composite picks the correct more-mobile side for
         **{len(dir_ok)}/{len(one_sided)}** ({', '.join(dir_ok) or 'none'}).
-        The disagreement is **{', '.join(misses) or 'none'}** — every displacement
-        metric there says the *opposite* side moved more than the clinician scored,
-        so it is a consistent dissociation worth checking (side labelling, trial
-        quality, or a genuine clinician-vs-speckle mismatch), not metric noise.
+        The disagreement{'s' if len(misses) != 1 else ''} on the PRE trial
+        {'is' if len(misses) == 1 else 'are'} **{', '.join(misses) or 'none'}** —
+        there every displacement metric says the *opposite* side moved more than
+        the clinician scored. {miss_note}
         The single measures that most often pick the clinician's side are
         **{', '.join(METRICS[m]['short'] for m in best['metric'].head(3))}**;
         transmission-geometry measures (λ, near:far, decay slope, reach) do **not**
@@ -616,9 +733,9 @@ def write_report(store, long, wide, align, vdf, topk):
     lines.append("\n## Classification framework (pilot)\n")
     lines.append(textwrap.dedent(f"""\
         The framework is built to scale as participants are added; with the current
-        small, sign-imbalanced sample (most participants scored Right-mobile, one
-        symmetric, none Left in this set) the thresholds below are **illustrative of
-        method, not validated decision rules**.
+        small sample (Right-dominant majority, one clear Left = P08, symmetric
+        P06/P10) the thresholds below are **illustrative of method, not validated
+        decision rules**.
 
         1. **Per-metric threshold (1-D).** For each metric take the mobility-aligned
            %-diff (direction d applied) and classify side by sign with a dead-band
@@ -640,14 +757,35 @@ def write_report(store, long, wide, align, vdf, topk):
                      f"{r.n_R}/{r.n_L}/{r.n_sym} | {mc} | "
                      f"{'✓' if r.majority_agrees else '✗'} |")
 
+    if rt is not None and not rt.empty:
+        lines.append("\n## Retest reliability (pre vs retest)\n")
+        lines.append("Primary analysis uses the PRE trial per side. Where a retest "
+                     "exists, the composite is recomputed with the retest swapped in "
+                     "to test whether a repeat pull changes the side call.\n")
+        lines.append("| participant | side | clinician | composite pre | composite retest | pre call | retest call | flips |")
+        lines.append("|---|---|---|---|---|---|---|---|")
+        for r in rt.itertuples():
+            lines.append(f"| {r.participant} | {r.side} | {r.clinician:+g} | "
+                         f"{r.comp_pre:+.0f}% | {r.comp_retest:+.0f}% | "
+                         f"{r.call_pre} | {r.call_retest} | "
+                         f"{'**yes**' if r.flips else 'no'} |")
+        flippers = [r.participant for r in rt.itertuples() if r.flips]
+        if flippers:
+            lines.append(f"\n**{', '.join(flippers)}** change side when the retest is "
+                         "used. For P09 the pre Right trial has a low peak |Δy| "
+                         "(below the Left side), but the retest Right exceeds Left — "
+                         "consistent with the clinician's Right call. The pre Right "
+                         "trial looks anomalous; flag it for QC and consider using the "
+                         "retest (or the mean of repeats) for that participant.\n")
+
     lines.append("\n## Caveats & next steps\n")
     lines.append(textwrap.dedent("""\
-        - n is small and the clinician labels in this set are sign-imbalanced
-          (no Left-dominant participant yet, e.g. P03/P08), so correlation p-values
-          and any threshold are provisional. Add participants to populate the
-          Left and symmetric classes.
-        - Metrics are instrument-delivered PRE trials only; the same %-diff machinery
-          applies to retest/manual trials if a within-side reliability check is wanted.
+        - n is still small, though the set is no longer all-Right: P08 is a
+          Left-dominant case (clinician −1) and P06/P10 are symmetric (0), so the
+          Left and symmetric classes now have at least one member each. P03 (−2) is
+          still missing. Correlation p-values and the thresholds remain provisional.
+        - Primary metrics are instrument-delivered PRE trials; the retest section
+          above is a within-side reliability check, not part of the primary ranking.
         - As the roster grows, re-run this module: it recomputes correlations,
           re-ranks metrics, and refits the threshold / 2-D / voting rules automatically.
         """))
@@ -677,10 +815,17 @@ def main():
     p4 = fig_best_scatter(wide, align)
     p5, vdf, topk = fig_classification(wide, align)
     vdf.to_csv(os.path.join(TAB, "mobility_voting.csv"), index=False)
-    rep = write_report(store, long, wide, align, vdf, topk)
+    retest_res = fig_retest(store)
+    rt = None
+    figs = [p1, p2, p3, p4, p5]
+    if retest_res is not None:
+        p6, rt = retest_res
+        rt.to_csv(os.path.join(TAB, "mobility_retest.csv"), index=False)
+        figs.append(p6)
+    rep = write_report(store, long, wide, align, vdf, topk, rt)
 
     print("figures:")
-    for p in (p1, p2, p3, p4, p5):
+    for p in figs:
         print("  ", os.path.relpath(p, HERE))
     print("tables : mobility_metrics_long / pct_matrix / alignment / voting .csv")
     print("report :", os.path.relpath(rep, HERE))

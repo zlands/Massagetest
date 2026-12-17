@@ -81,9 +81,15 @@ class SideCal:
 # --------------------------------------------------------------------------- #
 
 def rest_positions(speckle: pd.DataFrame) -> pd.DataFrame:
-    """One row per speckle: square_id, side, cx_rest, cy_rest."""
+    """One row per speckle: square_id, side, cx_rest, cy_rest.
+
+    Speckles that were never located (NaN rest position — e.g. a square that
+    stays occluded) are dropped: they cannot be calibrated, tiered or rowed,
+    and a NaN point crashes the calibration hull. Dropping them here keeps
+    calibration and classify() consistent on which speckles exist."""
     return (speckle.drop_duplicates("square_id")
             [["square_id", "side", "cx_rest", "cy_rest"]]
+            .dropna(subset=["cx_rest", "cy_rest"])
             .reset_index(drop=True))
 
 
