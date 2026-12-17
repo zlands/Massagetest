@@ -1,0 +1,19 @@
+{
+  "name": "P7-PRE-R-I-DEVICE",
+  "video": "D:/P7-PRE-DEVICE_Tracked/P7-PRE-R-I-DEVICE-1/P7-PRE-R-I-DEVICE-1_tracked.mp4",
+  "csv": "D:/P7-PRE-DEVICE_Tracked/P7-PRE-R-I-DEVICE-1/P7-PRE-R-I-DEVICE-1_squares.csv",
+  "rest_frame": 180,
+  "px_per_cm": null,
+  "fps": 30.0,
+  "start_frame": 0,
+  "end_frame": 704,
+  "n_events": 12,
+  "surface_path": null,
+  "surface_built": false,
+  "surface_f_px": null,
+  "surface_u_c": null,
+  "surface_v_c": null,
+  "surface_L_row_mm": null,
+  "surface_L_col_mm": null,
+  "surface_Z0_mm": null
+}
