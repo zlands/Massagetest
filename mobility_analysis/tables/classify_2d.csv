@@ -1,0 +1,5 @@
+technique,f1,f2,resub,loo
+LDA,near-row |Δy|,peak|Δy| all,1.0,0.42857142857142855
+LDA,peak|Δy| all,non-stim |Δy|,1.0,0.7142857142857143
+k-NN (k=3),near-row |Δy|,peak|Δy| all,0.5714285714285714,0.5714285714285714
+LDA,λ transmit,reach@peak,0.8571428571428571,0.2857142857142857

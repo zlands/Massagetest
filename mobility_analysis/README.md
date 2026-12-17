@@ -82,6 +82,25 @@ index** is the mean aligned %-diff over the non-stimulus metrics.
 
 ## Change log
 
+### 2026-12-17 — classification grids (C1 single-variate, C2 2-D techniques)
+
+- New `mobility_classify.py` (needs `scikit-learn`). Target = clinician 3-class
+  group (Left / symmetric / Right); features = each metric's mobility-aligned
+  %-diff (thumb-chord excluded).
+  - **C1 — single-variate grid** (`figures/C1_singlevariate_grid.png`,
+    `tables/classify_singlevariate.csv`): each feature as a scale-invariant 1-D
+    LDA classifier, with predicted Left│sym│Right bands and resub + LOO accuracy.
+    **near-row |Δy| separates all 7 (LOO 0.86)**; peak|Δy| all 6/7; transmission
+    metrics scramble the bands.
+  - **C2 — 2-D technique grid** (`figures/C2_2d_technique_grid.png`,
+    `tables/classify_2d.csv`): feature pairs × techniques with decision regions.
+    A=LDA near-row×peak|Δy| (resub 100 / LOO 43), B=LDA peak|Δy|×non-stim
+    (100 / 71), C=k-NN same as A (57 / 57), D=LDA λ×reach weak pair (86 / 29).
+    Shows: complementary features generalize better than redundant ones (B>A),
+    LDA > k-NN at this n (A>C), and weak features overfit (high resub, low LOO).
+  - resub = fit-and-score all 7 (optimistic); LOO = leave-one-out (pessimistic;
+    the Left class has n=1, so its LOO fold is always wrong).
+
 ### 2026-12-17 — retest as primary trial; group-trend figure (M7)
 
 - **Retest is now the PRIMARY trial** wherever one exists (`RETEST_AS_PRIMARY`
