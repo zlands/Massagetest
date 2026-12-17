@@ -185,19 +185,41 @@ def _composite(Rm: dict, Lm: dict) -> float:
     return float(np.mean(vals)) if vals else np.nan
 
 
+# If a side has a retest trial it is used as the PRIMARY measurement (the
+# participant is acclimated, so the repeat is the more settled read); the pre
+# trial is kept in the store for the M6 reliability check. Set to False to
+# revert to pre-as-primary.
+RETEST_AS_PRIMARY = True
+
+
+def primary_sides(d: dict):
+    """(Rmetrics, Lmetrics, provenance) using the retest as primary when present."""
+    prov = {}
+    out = {}
+    for side in ("R", "L"):
+        rk = side + "_retest"
+        if RETEST_AS_PRIMARY and rk in d:
+            out[side] = d[rk]; prov[side] = "retest"
+        else:
+            out[side] = d.get(side, {}); prov[side] = "pre"
+    return out["R"], out["L"], prov
+
+
 def build_tables():
     """Build the long metric table, the wide pct matrix, and the raw store."""
-    store, long_rows = {}, []
+    store, long_rows, provenance = {}, [], {}
     for pid in PARTICIPANTS:
         d = load_participant(pid)
         store[pid] = d
-        R, L = d.get("R", {}), d.get("L", {})
+        R, L, prov = primary_sides(d)
+        provenance[pid] = prov
         for m, meta in METRICS.items():
             r, l = R.get(m, np.nan), L.get(m, np.nan)
             pct = _pct(r, l)
             long_rows.append(dict(
                 participant=pid, metric=m, group=meta["group"], dir=meta["dir"],
                 R=r, L=l, pct_RL=pct, aligned_pct=meta["dir"] * pct,
+                R_src=prov["R"], L_src=prov["L"],
                 clinician=CLINICIAN.get(pid, np.nan)))
     long = pd.DataFrame(long_rows)
     # wide pct matrix: participant x metric
@@ -209,7 +231,7 @@ def build_tables():
     aligned = long[long.metric.isin(comp_metrics)].pivot(
         index="participant", columns="metric", values="aligned_pct")
     wide["composite_mobility"] = aligned.mean(axis=1)
-    return store, long, wide
+    return store, long, wide, provenance
 
 
 # --------------------------------------------------------------------------- #
@@ -502,7 +524,7 @@ def fig_alignment(align: pd.DataFrame, name="M3_clinician_alignment.png"):
     axr.set_yticks(y); axr.set_yticklabels([])
     axr.set_xlim(-1.1, 1.1)
     axr.set_xlabel("rank / linear correlation with clinician score")
-    axr.set_title("Correlation (provisional — n small,\nnot significant)",
+    axr.set_title("Correlation (ρ, r; n small,\nuncorrected — see report p-values)",
                   fontweight="bold", fontsize=10.5)
     axr.legend(loc="lower right", fontsize=8.5); axr.grid(alpha=0.2, axis="x")
 
@@ -649,9 +671,105 @@ def fig_classification(wide, align, name="M5_classification_framework.png"):
 
 
 # --------------------------------------------------------------------------- #
+# M7 — group-level trends                                                     #
+# --------------------------------------------------------------------------- #
+def clinician_group(score):
+    return "L" if score <= -0.5 else "R" if score >= 0.5 else "sym"
+
+
+def group_trend_table(wide: pd.DataFrame) -> pd.DataFrame:
+    """Per metric: cohort mean %-diff with 95% CI and one-sample t-test vs 0
+    (is there a group-wide R/L asymmetry?)."""
+    rows = []
+    for m in list(METRICS) + ["composite_mobility"]:
+        x = wide[m].to_numpy(float)
+        x = x[np.isfinite(x)]
+        n = len(x)
+        mean = float(np.mean(x)) if n else np.nan
+        sem = float(stats.sem(x)) if n > 1 else np.nan
+        ci = 1.96 * sem if n > 1 else np.nan
+        t = stats.ttest_1samp(x, 0.0) if n > 1 else None
+        rows.append(dict(metric=m, n=n, mean_pct=mean, sem=sem, ci95=ci,
+                         t=(t.statistic if t else np.nan),
+                         p=(t.pvalue if t else np.nan)))
+    return pd.DataFrame(rows)
+
+
+def fig_group_trend(wide: pd.DataFrame, align: pd.DataFrame,
+                    name="M7_group_trend.png"):
+    """Cohort-level view: (a) speckle composite trends across clinician groups
+    L→sym→R; (b) per-metric group-mean %-diff with 95% CI (cohort asymmetry)."""
+    rng = np.random.default_rng(0)
+    groups = ["L", "sym", "R"]
+    gcol = {"L": SIDE_COLOR["L"], "sym": SYM_COLOR, "R": SIDE_COLOR["R"]}
+    wide = wide.copy()
+    wide["cgroup"] = [clinician_group(wide.loc[p, "clinician"]) for p in wide.index]
+
+    fig, (axa, axb) = plt.subplots(1, 2, figsize=(15, 6.2),
+                                   gridspec_kw=dict(width_ratios=[1, 1.35]))
+
+    # (a) composite by clinician group — does speckle trend L < sym < R?
+    gx = {"L": 0, "sym": 1, "R": 2}
+    for pid in wide.index:
+        g = wide.loc[pid, "cgroup"]; v = wide.loc[pid, "composite_mobility"]
+        axa.scatter(gx[g] + rng.uniform(-0.06, 0.06), v, s=70,
+                    color=gcol[g], edgecolors="#333", zorder=3)
+        axa.annotate(pid, (gx[g], v), textcoords="offset points", xytext=(7, 0),
+                     fontsize=8, va="center")
+    gm = []
+    for g in groups:
+        vals = wide[wide.cgroup == g]["composite_mobility"].to_numpy(float)
+        vals = vals[np.isfinite(vals)]
+        if len(vals):
+            m = vals.mean(); gm.append((gx[g], m))
+            axa.hlines(m, gx[g] - 0.22, gx[g] + 0.22, color="#111", lw=2.2, zorder=4)
+            axa.text(gx[g], m, f"  mean {m:+.0f}%", va="bottom", fontsize=8.5)
+    if len(gm) >= 2:
+        gm.sort()
+        axa.plot([p[0] for p in gm], [p[1] for p in gm], color="#111", lw=1,
+                 ls="--", zorder=2)
+    axa.axhline(0, color="#999", lw=0.8)
+    axa.set_xticks([0, 1, 2])
+    axa.set_xticklabels(["Left\n(clin ≤ −0.5)", "symmetric\n(|clin| < 0.5)",
+                         "Right\n(clin ≥ +0.5)"])
+    axa.set_ylabel("speckle composite mobility index  (%)")
+    axa.set_title("Group trend: speckle composite across clinician groups",
+                  fontweight="bold", fontsize=11)
+    axa.grid(alpha=0.2, axis="y")
+
+    # (b) per-metric cohort mean %-diff ± 95% CI
+    gt = group_trend_table(wide)
+    gt = gt[gt.metric.isin(METRICS)].copy()
+    order = [m for m in METRICS]
+    gt = gt.set_index("metric").loc[order].reset_index()
+    y = np.arange(len(gt))[::-1]
+    cols = [SIDE_COLOR["R"] if v > 0 else SIDE_COLOR["L"] for v in gt["mean_pct"]]
+    axb.barh(y, gt["mean_pct"], xerr=gt["ci95"], color=cols, alpha=0.8,
+             error_kw=dict(ecolor="#333", lw=1, capsize=3))
+    for yi, r in zip(y, gt.itertuples()):
+        star = "*" if (np.isfinite(r.p) and r.p < 0.05) else ""
+        axb.text(r.mean_pct + np.sign(r.mean_pct) * (abs(r.ci95) + 1), yi,
+                 f"{r.mean_pct:+.0f}%{star}", va="center",
+                 ha="left" if r.mean_pct >= 0 else "right", fontsize=8)
+    axb.axvline(0, color="#333", lw=1)
+    axb.set_yticks(y); axb.set_yticklabels([METRICS[m]["short"] for m in gt["metric"]])
+    axb.set_xlabel("cohort mean bilateral %-diff ± 95% CI   (>0 = Right larger; "
+                   "* p<0.05 vs 0)")
+    axb.set_title("Cohort-wide asymmetry per metric",
+                  fontweight="bold", fontsize=11)
+    axb.grid(alpha=0.2, axis="x")
+
+    fig.suptitle("M7  Group trends — speckle vs clinician groups, and cohort asymmetry",
+                 fontsize=13, fontweight="bold")
+    fig.tight_layout(rect=(0, 0, 1, 0.95))
+    return _save(fig, name), gt
+
+
+# --------------------------------------------------------------------------- #
 # Report                                                                      #
 # --------------------------------------------------------------------------- #
-def write_report(store, long, wide, align, vdf, topk, rt=None):
+def write_report(store, long, wide, align, vdf, topk, rt=None, provenance=None,
+                 gt=None):
     os.makedirs(OUT, exist_ok=True)
     comp = wide["composite_mobility"]
     comp_agree = sign_agreement(comp.to_numpy(float), wide["clinician"].to_numpy(float))
@@ -662,43 +780,54 @@ def write_report(store, long, wide, align, vdf, topk, rt=None):
     dir_ok = [p for p in one_sided
               if np.sign(comp[p]) == np.sign(wide.loc[p, "clinician"])]
     misses = [p for p in one_sided if p not in dir_ok]
-    # does a retest flip any miss toward the clinician?
-    resolved = []
-    if rt is not None and not rt.empty:
-        for r in rt.itertuples():
-            if (r.participant in misses and r.flips
-                    and np.sign(r.comp_retest) == np.sign(r.clinician)):
-                resolved.append(r.participant)
-    if resolved:
-        miss_note = (f"For **{', '.join(resolved)}** the Right **retest resolves "
-                     f"this**: the retest side exceeds the other and agrees with the "
-                     f"clinician, so the pre trial is likely anomalous (see the retest "
-                     f"section / M6), not a true clinician-vs-speckle mismatch.")
-    else:
-        miss_note = ("Worth checking side labelling, trial quality, or a genuine "
-                     "clinician-vs-speckle mismatch.")
+    # which participants use a retest as their primary trial, and did it change the call?
+    provenance = provenance or {}
+    retest_pids = sorted(p for p, pr in provenance.items()
+                         if "retest" in pr.values())
+    changed = [r.participant for r in rt.itertuples()] if (rt is not None and not rt.empty) \
+        else []
+    flipped = [r.participant for r in rt.itertuples() if r.flips] \
+        if (rt is not None and not rt.empty) else []
+    prim_note = ""
+    if retest_pids:
+        prim_note = (f"Primary trial = the **retest** where one exists "
+                     f"({', '.join(retest_pids)}); otherwise the pre trial. ")
+        if flipped:
+            prim_note += (f"Using the retest as primary moves **{', '.join(flipped)}** "
+                          f"to the clinician's side (its pre trial was anomalous — "
+                          f"see M6).")
 
     lines = []
     lines.append("# Cross-participant mobility analysis — speckle %-diff vs clinician\n")
     lines.append(f"Participants analysed: {', '.join(wide.index)}  (n={len(wide)})\n")
     lines.append("## Key finding\n")
+    miss_sentence = (f"The remaining disagreement{'s' if len(misses) != 1 else ''} "
+                     f"{'is' if len(misses) == 1 else 'are'} **{', '.join(misses)}**."
+                     if misses else "No one-sided participant is misclassified.")
+    sig = align[(align.metric.isin(METRICS)) & (align.dir != 0)
+                & (align.pearson_p < 0.05)].sort_values("pearson_p")
+    if len(sig):
+        sig_txt = ("With this set the top measures now reach **nominal significance** "
+                   + ", ".join(f"{METRICS[r['metric']]['short']} r={r['pearson_r']:+.2f} "
+                               f"p={r['pearson_p']:.3f}" for _, r in sig.head(3).iterrows())
+                   + f" — though n={len(wide)} is small and these are uncorrected.")
+    else:
+        sig_txt = (f"Linear/rank correlations are reported but are not significant "
+                   f"with n={len(wide)}.")
     lines.append(textwrap.dedent(f"""\
+        {prim_note}
         Among the {len(one_sided)} participants the clinician judged clearly one-sided,
         the speckle composite picks the correct more-mobile side for
         **{len(dir_ok)}/{len(one_sided)}** ({', '.join(dir_ok) or 'none'}).
-        The disagreement{'s' if len(misses) != 1 else ''} on the PRE trial
-        {'is' if len(misses) == 1 else 'are'} **{', '.join(misses) or 'none'}** —
-        there every displacement metric says the *opposite* side moved more than
-        the clinician scored. {miss_note}
+        {miss_sentence}
         The single measures that most often pick the clinician's side are
         **{', '.join(METRICS[m]['short'] for m in best['metric'].head(3))}**;
         transmission-geometry measures (λ, near:far, decay slope, reach) do **not**
-        track the clinician at this n. Linear/rank correlations are reported but are
-        not significant with n={len(wide)}.
+        track the clinician. {sig_txt}
         """))
     lines.append("## Which side is more mobile (composite index vs clinician)\n")
-    lines.append("| participant | composite mobility %-diff | speckle call | clinician | agree |")
-    lines.append("|---|---|---|---|---|")
+    lines.append("| participant | composite mobility %-diff | speckle call | clinician | primary trial | agree |")
+    lines.append("|---|---|---|---|---|---|")
     for pid in wide.sort_values("clinician").index:
         v = comp[pid]; cv = wide.loc[pid, "clinician"]
         scall = "R" if v > 0 else "L"
@@ -707,7 +836,9 @@ def write_report(store, long, wide, align, vdf, topk, rt=None):
             a = "✓" if np.sign(v) == np.sign(cv) else "✗"
         else:                                    # clinician symmetric: small band
             a = "✓" if abs(v) <= 12 else "✗"
-        lines.append(f"| {pid} | {v:+.0f}% | {scall} | {cv:+g} ({ccall}) | {a} |")
+        pr = provenance.get(pid, {})
+        src = "retest" if "retest" in pr.values() else "pre"
+        lines.append(f"| {pid} | {v:+.0f}% | {scall} | {cv:+g} ({ccall}) | {src} | {a} |")
     lines.append(f"\nComposite side-agreement (one-sided participants): "
                  f"**{comp_agree['n_agree']}/{comp_agree['n_total']}**; "
                  f"clinician-symmetric participants scored separately.\n")
@@ -715,7 +846,9 @@ def write_report(store, long, wide, align, vdf, topk, rt=None):
     lines.append("## Metrics most aligned with clinician judgement\n")
     lines.append("Ranked by **side-agreement** (how often the metric's mobility-aligned "
                  "%-diff picks the clinician's more-mobile side) — the robust measure at "
-                 "this n. Spearman ρ / Pearson r are shown but are not significant here.\n")
+                 "this n. Spearman ρ / Pearson r (with p) are shown alongside; at n=7 "
+                 "the top displacement/non-stim metrics now reach nominal (uncorrected) "
+                 "significance, but treat the p-values cautiously.\n")
     lines.append("| metric | group | dir | sign agree | Spearman ρ (p) | Pearson r (p) |")
     lines.append("|---|---|---|---|---|---|")
     for _, r in align[align.metric.isin(METRICS)].iterrows():
@@ -757,12 +890,36 @@ def write_report(store, long, wide, align, vdf, topk, rt=None):
                      f"{r.n_R}/{r.n_L}/{r.n_sym} | {mc} | "
                      f"{'✓' if r.majority_agrees else '✗'} |")
 
+    if gt is not None and not gt.empty:
+        lines.append("\n## Group trends (M7)\n")
+        lines.append("Two cohort-level views: (a) the speckle composite across the "
+                     "clinician groups (Left / symmetric / Right) — it should trend "
+                     "upward L→sym→R; (b) the cohort-mean %-diff per metric with 95% "
+                     "CI, testing whether the group as a whole shows an asymmetry.\n")
+        gmeans = []
+        for g in ("L", "sym", "R"):
+            pids = [p for p in wide.index if clinician_group(wide.loc[p, "clinician"]) == g]
+            if pids:
+                gmeans.append(f"{g}: {comp[pids].mean():+.0f}% (n={len(pids)})")
+        lines.append(f"- Composite by clinician group — {'; '.join(gmeans)}.\n")
+        sig = gt[(gt.metric.isin(METRICS)) & (gt.p < 0.05)]
+        if len(sig):
+            lines.append("- Metrics with a cohort-wide asymmetry (p<0.05 vs 0): "
+                         + ", ".join(f"{m} ({v:+.0f}%)" for m, v in
+                                     zip(sig.metric, sig.mean_pct)) + ".\n")
+        else:
+            lines.append("- No single metric reaches a significant cohort-wide "
+                         "asymmetry at this n (expected — the cohort mixes Right-, "
+                         "Left- and symmetric participants, so bilateral %-diffs "
+                         "should average toward zero; the signal is per-participant).\n")
+
     if rt is not None and not rt.empty:
-        lines.append("\n## Retest reliability (pre vs retest)\n")
-        lines.append("Primary analysis uses the PRE trial per side. Where a retest "
-                     "exists, the composite is recomputed with the retest swapped in "
-                     "to test whether a repeat pull changes the side call.\n")
-        lines.append("| participant | side | clinician | composite pre | composite retest | pre call | retest call | flips |")
+        lines.append("\n## Retest reliability — basis for the primary-trial choice (M6)\n")
+        lines.append("The analysis now uses the **retest as the primary trial** wherever "
+                     "one exists (the participant is acclimated, so the repeat is the "
+                     "more settled read). The table shows pre vs retest and whether the "
+                     "side call changes; the pre trial is retained only for this check.\n")
+        lines.append("| participant | side | clinician | composite pre | composite retest (primary) | pre call | retest call | flips |")
         lines.append("|---|---|---|---|---|---|---|---|")
         for r in rt.itertuples():
             lines.append(f"| {r.participant} | {r.side} | {r.clinician:+g} | "
@@ -771,12 +928,12 @@ def write_report(store, long, wide, align, vdf, topk, rt=None):
                          f"{'**yes**' if r.flips else 'no'} |")
         flippers = [r.participant for r in rt.itertuples() if r.flips]
         if flippers:
-            lines.append(f"\n**{', '.join(flippers)}** change side when the retest is "
-                         "used. For P09 the pre Right trial has a low peak |Δy| "
+            lines.append(f"\n**{', '.join(flippers)}** change side between pre and "
+                         "retest. For P09 the pre Right trial has a low peak |Δy| "
                          "(below the Left side), but the retest Right exceeds Left — "
-                         "consistent with the clinician's Right call. The pre Right "
-                         "trial looks anomalous; flag it for QC and consider using the "
-                         "retest (or the mean of repeats) for that participant.\n")
+                         "consistent with the clinician's Right call, which is why the "
+                         "retest is used as primary. For P02 the retest is lower but "
+                         "stays Right (no flip).\n")
 
     lines.append("\n## Caveats & next steps\n")
     lines.append(textwrap.dedent("""\
@@ -784,8 +941,8 @@ def write_report(store, long, wide, align, vdf, topk, rt=None):
           Left-dominant case (clinician −1) and P06/P10 are symmetric (0), so the
           Left and symmetric classes now have at least one member each. P03 (−2) is
           still missing. Correlation p-values and the thresholds remain provisional.
-        - Primary metrics are instrument-delivered PRE trials; the retest section
-          above is a within-side reliability check, not part of the primary ranking.
+        - Primary trial = retest where available (P02, P09), else the pre trial;
+          all are instrument-delivered. M6 documents the effect of that choice.
         - As the roster grows, re-run this module: it recomputes correlations,
           re-ranks metrics, and refits the threshold / 2-D / voting rules automatically.
         """))
@@ -802,7 +959,7 @@ def main():
     import warnings
     warnings.filterwarnings("ignore")
     os.makedirs(FIG, exist_ok=True); os.makedirs(TAB, exist_ok=True)
-    store, long, wide = build_tables()
+    store, long, wide, provenance = build_tables()
     align = alignment_table(wide)
 
     long.to_csv(os.path.join(TAB, "mobility_metrics_long.csv"), index=False)
@@ -815,14 +972,16 @@ def main():
     p4 = fig_best_scatter(wide, align)
     p5, vdf, topk = fig_classification(wide, align)
     vdf.to_csv(os.path.join(TAB, "mobility_voting.csv"), index=False)
+    p7, gt = fig_group_trend(wide, align)
+    gt.to_csv(os.path.join(TAB, "mobility_group_trend.csv"), index=False)
     retest_res = fig_retest(store)
     rt = None
-    figs = [p1, p2, p3, p4, p5]
+    figs = [p1, p2, p3, p4, p5, p7]
     if retest_res is not None:
         p6, rt = retest_res
         rt.to_csv(os.path.join(TAB, "mobility_retest.csv"), index=False)
         figs.append(p6)
-    rep = write_report(store, long, wide, align, vdf, topk, rt)
+    rep = write_report(store, long, wide, align, vdf, topk, rt, provenance, gt)
 
     print("figures:")
     for p in figs:

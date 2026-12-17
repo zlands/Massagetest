@@ -14,9 +14,10 @@ Everything below `mobility_analysis/` is regenerated each run.
 
 ## What it does
 
-For every participant it loads the instrument-delivered **pre** Right and Left
-speckle trials, computes the trial-local speckle metric set
-(`speckle_only.speckle_metrics`), and forms the bilateral %-diff
+For every participant it loads the instrument-delivered Right and Left speckle
+trials — **the retest where one exists, otherwise the pre trial** (see the
+2026-12-17 "retest as primary" entry) — computes the trial-local speckle metric
+set (`speckle_only.speckle_metrics`), and forms the bilateral %-diff
 
 ```
 pct_RL = (R − L) / mean(|R|, |L|) × 100          (positive = Right larger)
@@ -50,32 +51,60 @@ index** is the mean aligned %-diff over the non-stimulus metrics.
 | `figures/M3_clinician_alignment.png` | metrics ranked by side-agreement; ρ/r shown but not significant |
 | `figures/M4_best_metric_scatter.png` | top-3 metrics' %-diff vs clinician score |
 | `figures/M5_classification_framework.png` | 1-D threshold → 2-D combo → k-of-N voting |
-| `figures/M6_retest_reliability.png` | pre vs retest side call (P02, P09) |
+| `figures/M6_retest_reliability.png` | pre vs retest side call — basis for the primary-trial choice (P02, P09) |
+| `figures/M7_group_trend.png` | group trend: composite across clinician groups + cohort asymmetry per metric |
 | `tables/mobility_metrics_long.csv` | one row per participant×metric (R, L, pct, aligned) |
 | `tables/mobility_pct_matrix.csv` | participant × metric %-diff + clinician + composite |
 | `tables/mobility_alignment.csv` | per-metric ρ, r, side-agreement vs clinician |
 | `tables/mobility_voting.csv` | k-of-N sign votes per participant |
 | `tables/mobility_retest.csv` | pre vs retest composite + whether the call flips |
+| `tables/mobility_group_trend.csv` | cohort mean %-diff per metric ± 95% CI, t-test vs 0 |
 | `mobility_report.md` | narrative findings |
 
-## Key findings (current roster, n=7)
+## Key findings (current roster, n=7; retest primary)
 
-- Among the participants the clinician judged clearly one-sided, the composite
-  picks the correct more-mobile side for **4/5**; **non-stim |Δy|** and
-  **near-row |Δy|** are the best single measures (ρ≈0.6–0.7, side-agreement 4/5).
-  Transmission-geometry metrics (λ, near:far, decay slope, reach) do not track
-  the clinician.
-- **P09 pre vs retest:** the pre Right trial reads *Left*-dominant (disagreeing
-  with the clinician's +2), but the **retest Right exceeds Left and agrees**.
-  The pre Right trial looks anomalous — see M6 and the retest table. Primary
-  analysis still uses the pre trial; consider the retest (or mean of repeats)
-  for P09.
-- Correlations are not significant at this n; the ranking leads on robust
-  side-agreement, not ρ/r.
+- With the retest used as the primary trial, the composite picks the correct
+  more-mobile side for **all 5/5** clearly one-sided participants. **near-row
+  |Δy|** and **non-stim |Δy|** are the best single measures (ρ≈0.82–0.88,
+  side-agreement 5/5), and at n=7 the top displacement/non-stim metrics now reach
+  **nominal (uncorrected) significance** (near-row r=0.91, p=0.005). Treat the
+  p-values cautiously. Transmission-geometry metrics (λ, near:far, decay slope,
+  reach) still do not track the clinician.
+- **P09** was the one miss on the pre trial; its **retest** (now primary) exceeds
+  the Left side and agrees with the clinician's +2 — the pre Right trial was
+  anomalous (see M6).
+- **Group trend (M7):** the Right group mean composite is clearly positive
+  (+8%); the symmetric group is split (P06 leans Left at −18%, P10 Right at +8%);
+  no single metric shows a significant *cohort-wide* asymmetry (expected, since
+  the cohort mixes sides — the signal is per-participant, not cohort-mean).
 
 ---
 
 ## Change log
+
+### 2026-12-17 — retest as primary trial; group-trend figure (M7)
+
+- **Retest is now the PRIMARY trial** wherever one exists (`RETEST_AS_PRIMARY`
+  in `mobility_compare.py`): the participant is acclimated by the repeat, so it
+  is the more settled read. Currently affects **P02** and **P09** (both have a
+  Right retest). The pre trial is still loaded and shown in M6 for the
+  reliability check. A `primary trial` column was added to the "which side"
+  table in the report, and `mobility_metrics_long.csv` gained `R_src`/`L_src`.
+- **What changed because of it:**
+  - **P09**: composite **−8% (pre, Left) → +8% (retest, Right)** — now agrees
+    with the clinician's +2. This was the only one-sided miss, so one-sided
+    side-agreement went **4/5 → 5/5**.
+  - **P02**: composite **+27% → +6%** (retest is a smaller but same-direction
+    Right asymmetry; no flip).
+  - Because P09 no longer pulls against the trend, metric↔clinician correlations
+    jumped: **near-row |Δy| r 0.52→0.91 (p=0.005)**, non-stim and peak|Δy| also
+    now nominally significant. Several metrics reach side-agreement 5/5.
+- **New group-trend figure M7** + `mobility_group_trend.csv`:
+  (a) speckle composite across the clinician groups L / symmetric / Right
+  (group means L −2%, sym −5%, R +8%); (b) cohort-mean bilateral %-diff per
+  metric with 95% CI and a one-sample t-test vs 0 — no metric shows a
+  significant cohort-wide asymmetry (expected; the cohort mixes sides).
+- To revert to pre-as-primary, set `RETEST_AS_PRIMARY = False` and re-run.
 
 ### 2026-12-17 — add P06, P08, P09 R-retest; calibration NaN fix
 

@@ -1,8 +1,8 @@
-participant,clinician,clin_class,n_R,n_L,n_sym,vote_call,majority_agrees,n_metrics_agree_clin,k,non-stim |Δy|,near-row |Δy|,peak|Δy| all,far-row |Δy|,peak|Δy| T1,peak disp
+participant,clinician,clin_class,n_R,n_L,n_sym,vote_call,majority_agrees,n_metrics_agree_clin,k,near-row |Δy|,non-stim |Δy|,peak|Δy| all,far-row |Δy|,peak disp,peak|Δy| T1
 P02,2,1,6,0,0,1,True,6,6,1,1,1,1,1,1
 P05,2,1,6,0,0,1,True,6,6,1,1,1,1,1,1
-P06,0,0,0,3,3,0,True,3,6,-1,0,0,-1,-1,0
-P07,1,1,1,0,5,0,False,1,6,1,0,0,0,0,0
-P08,-1,-1,0,4,2,-1,True,4,6,-1,-1,-1,0,0,-1
-P09,2,1,0,5,1,-1,False,0,6,0,-1,-1,-1,-1,-1
-P10,0,0,1,1,4,0,True,4,6,0,-1,0,1,0,0
+P06,0,0,0,3,3,0,True,3,6,0,-1,0,-1,0,-1
+P07,1,1,1,0,5,0,False,1,6,0,1,0,0,0,0
+P08,-1,-1,0,4,2,-1,True,4,6,-1,-1,-1,0,-1,0
+P09,2,1,2,0,4,0,False,2,6,0,1,0,1,0,0
+P10,0,0,1,1,4,0,True,4,6,-1,0,0,1,0,0
