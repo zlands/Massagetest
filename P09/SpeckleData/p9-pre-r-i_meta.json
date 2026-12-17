@@ -1,0 +1,19 @@
+{
+  "name": "P9-PRE-R-I",
+  "video": "D:/P9-PRE-DEVICE_Tracked/P9-PRE-R-INF-DEVICE-1/P9-PRE-R-INF-DEVICE-1_tracked.mp4",
+  "csv": "D:/P9-PRE-DEVICE_Tracked/P9-PRE-R-INF-DEVICE-1/P9-PRE-R-INF-DEVICE-1_squares.csv",
+  "rest_frame": 110,
+  "px_per_cm": null,
+  "fps": 30.0,
+  "start_frame": 0,
+  "end_frame": 403,
+  "n_events": 12,
+  "surface_path": null,
+  "surface_built": false,
+  "surface_f_px": null,
+  "surface_u_c": null,
+  "surface_v_c": null,
+  "surface_L_row_mm": null,
+  "surface_L_col_mm": null,
+  "surface_Z0_mm": null
+}
