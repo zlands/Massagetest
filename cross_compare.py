@@ -432,6 +432,94 @@ def fig_force_estimate(name="CX_FIT_force_estimate.png"):
     return _save(fig, name), summary
 
 
+# --------------------------------------------------------------------------- #
+# CX-FN2 — in-pull speckle snapshots (rest -> peak), two trials compared        #
+# --------------------------------------------------------------------------- #
+
+def _trial_lims(trial, pad=70):
+    r = cat.classify(trial)
+    th = trial.thumbs[trial.thumbs.stage == "begin"]
+    xs = np.r_[r.cx_rest.to_numpy(), th.x.to_numpy()]
+    ys = np.r_[r.cy_rest.to_numpy(), th.y.to_numpy()]
+    return (xs.min() - pad, xs.max() + pad), (ys.min() - pad, ys.max() + pad)
+
+
+def _snapshot_cell(ax, trial, pull, xlim, ylim):
+    """One rest->peak snapshot for a trial's pull (shared with MS-2 style)."""
+    cls = cat.classify(trial).set_index("square_id")
+    tcx, tcy = cal.thumb_midpoint(trial.thumbs)
+    fr = so.peak_frame(trial, pull)
+    for half in cat.TIER_EDGES_PX:
+        for s in (-1, 1):
+            ax.axvline(tcx + s * half, color="#cdd7e0", lw=0.7, ls=":")
+    ppk = trial.speckle[trial.speckle.frame == fr].set_index("square_id")
+    for sid, c in cls.iterrows():
+        base = cat.TIER_STYLE[int(c.tier)][1]
+        col_s = (SIDE_COLOR[trial.primary] if (c.primary and c.side == trial.primary)
+                 else "#9aa0a6")
+        ax.scatter(c.cx_rest, c.cy_rest, s=base, facecolors="none",
+                   edgecolors="#bbb", linewidths=0.8, zorder=2)
+        if sid in ppk.index:
+            xp, yp = ppk.loc[sid, "cx"], ppk.loc[sid, "cy"]
+            ax.scatter(xp, yp, s=base, color=col_s, zorder=4,
+                       edgecolors="#333", linewidths=0.4)
+            ax.annotate("", (xp, yp), (c.cx_rest, c.cy_rest),
+                        arrowprops=dict(arrowstyle="->", color=col_s, lw=0.6,
+                                        alpha=0.7), zorder=1)
+    bg = trial.thumbs[(trial.thumbs.stage == "begin") & (trial.thumbs.pull == pull)]
+    ax.scatter(bg.x, bg.y, marker="*", s=150, color="#111", zorder=5)
+    ax.plot(tcx, tcy, "k+", ms=7, zorder=5)
+    ax.set_aspect("equal"); ax.set_xlim(*xlim); ax.set_ylim(*ylim); ax.invert_yaxis()
+    ax.grid(alpha=0.15)
+
+
+def fig_snapshot_compare(a_label, a_trial, b_label, b_trial, name, title):
+    """2 rows (trial A, trial B) × 3 pulls of rest->peak snapshots."""
+    pulls = [1, 2, 3]
+    fig, axes = plt.subplots(2, 3, figsize=(16, 9.5))
+    rows = [(a_label, a_trial), (b_label, b_trial)]
+    for r, (lab, t) in enumerate(rows):
+        xl, yl = _trial_lims(t)
+        for c, pull in enumerate(pulls):
+            ax = axes[r, c]
+            _snapshot_cell(ax, t, pull, xl, yl)
+            if r == 0:
+                ax.set_title(f"pull {pull}", fontweight="bold")
+            if c == 0:
+                ax.set_ylabel(f"{lab}\n(side {t.primary})", fontweight="bold",
+                              fontsize=10)
+            ax.set_xlabel("cx (px)" if r == 1 else "")
+    leg = [mlines.Line2D([], [], marker="o", ls="", mfc="none", mec="#bbb", label="rest"),
+           mlines.Line2D([], [], marker="o", ls="", mfc="#444", mec="#333",
+                         label="peak movement (primary)"),
+           mlines.Line2D([], [], marker="o", ls="", mfc="#9aa0a6", mec="#333",
+                         label="non-stim / other side"),
+           mlines.Line2D([], [], marker="*", ls="", mfc="#111", mec="#111", ms=12,
+                         label="thumb (begin)")]
+    axes[0, 2].legend(handles=leg, loc="lower right", fontsize=7.5)
+    fig.suptitle(title, fontsize=13, fontweight="bold")
+    fig.tight_layout(rect=(0, 0, 1, 0.96))
+    return _save(fig, name)
+
+
+def fig_fn2_manual_RL(name="CX_FN2_manual_R_vs_L.png"):
+    mt = manual_trials()
+    return fig_snapshot_compare("manual R", mt["R"], "manual L", mt["L"], name,
+                                "CX-FN2  In-pull speckle movement — manual R vs manual L")
+
+
+def fig_fn2_R_manual_device(name="CX_FN2_R_manual_vs_device.png"):
+    mt, dt = manual_trials(), device_trials()
+    return fig_snapshot_compare("manual R", mt["R"], "device R", dt["R"], name,
+                                "CX-FN2  In-pull speckle movement — Right: manual vs device")
+
+
+def fig_fn2_L_manual_device(name="CX_FN2_L_manual_vs_device.png"):
+    mt, dt = manual_trials(), device_trials()
+    return fig_snapshot_compare("manual L", mt["L"], "device L", dt["L"], name,
+                                "CX-FN2  In-pull speckle movement — Left: manual vs device")
+
+
 def fit_table() -> pd.DataFrame:
     dt = device_trials()
     rows = []
@@ -452,6 +540,9 @@ BUILDERS = [
     ("CX-BIL", fig_bilateral_compare),
     ("CX-TRC", fig_traces_compare),
     ("CX-FIT", lambda: fig_force_estimate()[0]),
+    ("CX-FN2-RL", fig_fn2_manual_RL),
+    ("CX-FN2-R", fig_fn2_R_manual_device),
+    ("CX-FN2-L", fig_fn2_L_manual_device),
 ]
 
 
