@@ -367,30 +367,43 @@ def fig_traces_compare(name="CX_TRC_traces.png"):
     return _save(fig, name)
 
 
-def force_right_trial():
-    """The probe right trial whose force↔displacement sync fits best (R_pre vs
-    retest), so the force law is calibrated on the cleaner delivery. Returns
-    (role_label, trial, r2)."""
-    cands = [("probe R", device_trials()["R"])]
+def right_law_candidates():
+    """All probe right trials usable for the force law, each with its fit R²,
+    sorted best-first. [(label, trial, r2), ...]."""
+    cands = [("probe R (R_pre)", device_trials()["R"])]
     rt = device_retest()
     if rt is not None:
         cands.append(("probe R retest", rt))
-    best = None
+    scored = []
     for lab, t in cands:
         try:
-            r2 = fit_disp_force(device_disp_force(t))["r2_lin"]
+            r2 = float(fit_disp_force(device_disp_force(t))["r2_lin"])
         except Exception:
             r2 = -np.inf
-        if best is None or r2 > best[2]:
-            best = (lab, t, float(r2))
-    return best
+        scored.append((lab, t, r2))
+    return sorted(scored, key=lambda x: x[2], reverse=True)
+
+
+def force_right_trial():
+    """The best-synced probe right trial for the force law: (label, trial, r2)."""
+    return right_law_candidates()[0]
+
+
+def force_law_note() -> str:
+    """One-line human statement of which right trial the R force law uses."""
+    cands = right_law_candidates()
+    lab, _, r2 = cands[0]
+    alt = ("; ".join(f"{l} R²={r:.2f}" for l, _, r in cands[1:]))
+    base = f"R force law auto-selected: {lab} (R²={r2:.2f}, best force↔disp sync)"
+    return base + (f"  — not used: {alt}" if alt else "")
 
 
 def fig_force_estimate(name="CX_FIT_force_estimate.png"):
     dt, mt = device_trials(), manual_trials()
     sides = [r for r in ("R", "L") if r in dt and r in mt]
-    # force law per side: R from the best-synced right trial, L from L
-    rlab, rtrial, rr2 = force_right_trial()
+    # force law per side: R auto-picked from the best-synced right trial, L from L
+    rcands = right_law_candidates()
+    rlab, rtrial, rr2 = rcands[0]
     law = {"R": (rtrial, rlab), "L": (dt["L"], "probe L")}
     fig = plt.figure(figsize=(7 * len(sides), 12))
     gs = fig.add_gridspec(3, len(sides), hspace=0.42, wspace=0.26,
@@ -402,7 +415,8 @@ def fig_force_estimate(name="CX_FIT_force_estimate.png"):
         dfd = device_disp_force(dtrial)
         fit = fit_disp_force(dfd)
         anch = force_anchors(dtrial)
-        summary[role] = dict(fit=fit, anchors=anch)
+        summary[role] = dict(fit=fit, anchors=anch, law_trial=dlab,
+                             law_r2=fit["r2_lin"])
 
         mtr0 = rows_trace(mtrial)
         man_max = float(mtr0["disp_cm"].max()) if len(mtr0) else dfd["disp_cm"].max()
@@ -429,11 +443,19 @@ def fig_force_estimate(name="CX_FIT_force_estimate.png"):
             for _, r in anch.iterrows():
                 ax.annotate(r["level"], (r["disp_cm"], r["F_N"]), fontsize=8,
                             xytext=(4, 4), textcoords="offset points")
-        ax.set_title(f"Side {role}: {dlab} speckle→force law "
+        picked = " [auto-picked]" if role == "R" and len(rcands) > 1 else ""
+        ax.set_title(f"Side {role}: law from {dlab}{picked} "
                      f"(rows {SHARED_ROWS[0]}–{SHARED_ROWS[-1]})",
                      fontweight="bold", fontsize=10)
         ax.set_xlabel("mean shared-row disp Δ (cm)"); ax.set_ylabel("force F (N)")
         ax.grid(alpha=0.2); ax.legend(fontsize=7.5, loc="upper left")
+        # on the Right, state which trial was auto-picked and the alternatives
+        if role == "R" and len(rcands) > 1:
+            lines = [f"used: {rcands[0][0]} (R²={rcands[0][2]:.2f})"]
+            lines += [f"not used: {l} (R²={r:.2f})" for l, _, r in rcands[1:]]
+            ax.text(0.97, 0.03, "law trial auto-pick\n" + "\n".join(lines),
+                    transform=ax.transAxes, ha="right", va="bottom", fontsize=7.5,
+                    bbox=dict(boxstyle="round", fc="#eafaf1", ec="#117a65"))
 
         # (row 1) apply law to MANUAL -> estimated force trace
         ax2 = fig.add_subplot(gs[1, j])
@@ -450,10 +472,10 @@ def fig_force_estimate(name="CX_FIT_force_estimate.png"):
         dpk = [dtrial.force[dtrial.force.contact_id == p][cat.FORCE_SIGNAL].max()
                for p in (1, 2, 3)]
         ax2.axhline(np.mean(dpk), color=SET_STYLE["device"]["color"], lw=2, ls="-",
-                    label=f"device measured peak  {np.mean(dpk):.1f} N")
+                    label=f"{dlab} measured peak  {np.mean(dpk):.1f} N")
         ax2.axhline(np.mean(est_peaks), color=SET_STYLE["manual"]["color"], lw=2,
                     ls="--", label=f"manual estimated peak  {np.mean(est_peaks):.1f} N")
-        ax2.set_title(f"Side {role}: manual force ESTIMATE from speckle law",
+        ax2.set_title(f"Side {role}: manual force ESTIMATE (law from {dlab})",
                       fontweight="bold", fontsize=10)
         ax2.set_xlabel("normalised pull time"); ax2.set_ylabel("estimated force (N)")
         ax2.grid(alpha=0.2); ax2.legend(fontsize=8, loc="upper left")
@@ -468,7 +490,7 @@ def fig_force_estimate(name="CX_FIT_force_estimate.png"):
         ax3 = fig.add_subplot(gs[2, j])
         pulls = [1, 2, 3]
         ax3.bar(np.array(pulls) - 0.2, dpk, 0.38, color=SET_STYLE["device"]["color"],
-                alpha=0.85, label="device measured")
+                alpha=0.85, label=f"{dlab} measured")
         ep = (est_peaks + [np.nan] * 3)[:3]
         ax3.bar(np.array(pulls) + 0.2, ep, 0.38, color=SET_STYLE["manual"]["color"],
                 alpha=0.85, label="manual estimated")
@@ -477,9 +499,9 @@ def fig_force_estimate(name="CX_FIT_force_estimate.png"):
         ax3.grid(alpha=0.2, axis="y"); ax3.legend(fontsize=8)
 
     fig.suptitle("CX-FIT  Speckle→force estimate — device law applied to manual "
-                 f"(shared rows {SHARED_ROWS[0]}–{SHARED_ROWS[-1]})",
-                 fontsize=13, fontweight="bold")
-    fig.tight_layout(rect=(0, 0, 1, 0.96))
+                 f"(shared rows {SHARED_ROWS[0]}–{SHARED_ROWS[-1]})\n{force_law_note()}",
+                 fontsize=12, fontweight="bold")
+    fig.tight_layout(rect=(0, 0, 1, 0.95))
     return _save(fig, name), summary
 
 
@@ -935,18 +957,32 @@ def trial_features(trial, setname, side, role, is_retest) -> dict:
 
 
 def features_long_df() -> pd.DataFrame:
-    """One row per trial (device R_pre / R retest / L, manual R / L)."""
+    """One row per trial (device R_pre / R retest / L, manual R / L).
+
+    Manual rows also carry `force_law_source` / `force_law_r2`: which device
+    trial's speckle→force law is applied to estimate that manual trial's force
+    (R auto-picked as the best-synced right trial), so the data usage is explicit.
+    """
     rows = []
     dt, mt = device_trials(), manual_trials()
+    rlab, _, rr2 = force_right_trial()
+    try:
+        l_r2 = fit_disp_force(device_disp_force(dt["L"]))["r2_lin"]
+    except Exception:
+        l_r2 = np.nan
     rows.append(trial_features(dt["R"], "device", "R", "R_pre", False))
     rows.append(trial_features(dt["L"], "device", "L", "L", False))
     rt = device_retest()
     if rt is not None:
         rows.append(trial_features(rt, "device", "R", "R_retest", True))
     if "R" in mt:
-        rows.append(trial_features(mt["R"], "manual", "R", "manual_R", False))
+        r = trial_features(mt["R"], "manual", "R", "manual_R", False)
+        r["force_law_source"] = rlab; r["force_law_r2"] = round(float(rr2), 3)
+        rows.append(r)
     if "L" in mt:
-        rows.append(trial_features(mt["L"], "manual", "L", "manual_L", False))
+        r = trial_features(mt["L"], "manual", "L", "manual_L", False)
+        r["force_law_source"] = "probe L"; r["force_law_r2"] = round(float(l_r2), 3)
+        rows.append(r)
     return pd.DataFrame(rows)
 
 
@@ -1054,6 +1090,7 @@ if __name__ == "__main__":
     print("\nspeckle→force fits:")
     print(fit_table().to_string(index=False))
     print(f"\nretest detected: {has_retest()}")
+    print(force_law_note())
     lp, cp, lf, cf = export_features()
     print("wrote", os.path.basename(lp), f"({len(lf)} rows,", f"{lf.shape[1]} cols)")
     print("wrote", os.path.basename(cp), f"({len(cf)} rows)")
