@@ -1,0 +1,13 @@
+pull,type,frame
+1,contact_end,120
+1,contact_start,63
+1,hold_end,108
+1,hold_start,90
+2,contact_end,245
+2,contact_start,173
+2,hold_end,228
+2,hold_start,204
+3,contact_end,399
+3,contact_start,286
+3,hold_end,349
+3,hold_start,312
