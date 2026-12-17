@@ -1,0 +1,19 @@
+{
+  "name": "P8-PRE-L-I",
+  "video": "D:/P8-PRE-DEVICE_Tracked/p8-pre-l-i-device-1/p8-pre-l-i-device-1_tracked.mp4",
+  "csv": "D:/P8-PRE-DEVICE_Tracked/p8-pre-l-i-device-1/p8-pre-l-i-device-1_squares.csv",
+  "rest_frame": 150,
+  "px_per_cm": null,
+  "fps": 30.0,
+  "start_frame": 0,
+  "end_frame": 399,
+  "n_events": 12,
+  "surface_path": null,
+  "surface_built": false,
+  "surface_f_px": null,
+  "surface_u_c": null,
+  "surface_v_c": null,
+  "surface_L_row_mm": null,
+  "surface_L_col_mm": null,
+  "surface_Z0_mm": null
+}
